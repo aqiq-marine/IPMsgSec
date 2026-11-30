@@ -31,7 +31,10 @@ fn parse_hex(bytes: &[u8]) -> Result<u64, FileRequestParseError> {
     }
     let mut value = 0u64;
     let mut index = 0usize;
-    while index < bytes.len() {
+    while index < bytes.len()
+        invariant index <= bytes.len(),
+        decreases bytes.len() - index,
+    {
         let digit = match bytes[index] {
             b'0'..=b'9' => bytes[index] - b'0',
             b'a'..=b'f' => bytes[index] - b'a' + 10,
