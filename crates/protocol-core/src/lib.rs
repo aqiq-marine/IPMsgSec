@@ -43,21 +43,29 @@ impl<'a> BoundedDatagram<'a> {
     }
 }
 
+pub mod attachment;
 pub mod discovery;
 pub mod discovery_metadata;
+pub mod file_request;
 pub mod parser;
 pub mod protocol;
 pub mod state;
 
+pub use attachment::{
+    Attachment, AttachmentOffer, AttachmentParseError, IPMSG_FILE_REGULAR, MAX_ATTACHMENT_COUNT,
+    MAX_ATTACHMENT_FILENAME_BYTES, parse_attachment_offer,
+};
 pub use discovery::{
     ActionList, DiscoveryError, DiscoveryTransition, MAX_ACTIONS, ProtocolAction, ProtocolState,
     ReplyTarget, apply_discovery_event,
 };
 pub use discovery_metadata::{DiscoveryData, DiscoveryDataError, parse_discovery_data};
+pub use file_request::{FileDataRequest, FileRequestParseError, parse_file_data_request};
 pub use parser::{CommandKind, MAX_PACKET_SIZE, Packet, ParseError, parse_packet};
 pub use protocol::{
-    IPMSG_ABSENCEOPT, IPMSG_CAPUTF8OPT, IPMSG_UTF8OPT, MAX_MESSAGE_BODY_BYTES, MessageEncoding,
-    PeerIdentity, PeerJoinKind, ProtocolError, ProtocolEvent, classify_packet,
+    IPMSG_ABSENCEOPT, IPMSG_CAPUTF8OPT, IPMSG_FILEATTACHOPT, IPMSG_GETABSENCEINFO,
+    IPMSG_SENDABSENCEINFO, IPMSG_UTF8OPT, MAX_MESSAGE_BODY_BYTES, MessageEncoding, PeerIdentity,
+    PeerJoinKind, ProtocolError, ProtocolEvent, classify_file_data_request, classify_packet,
 };
 pub use state::{
     MAX_IDENTITY_BYTES, MAX_PEERS, Peer, PeerEvent, PeerState, StateError, TransitionOutcome,

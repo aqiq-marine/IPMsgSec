@@ -8,9 +8,10 @@ type Peer = {
     identity: { username: number[]; hostname: number[] };
     supports_utf8: boolean;
     first_seen_at: number;
+    is_absent: boolean;
   };
 };
-type Snapshot = { running: boolean; peers: Peer[] };
+type Snapshot = { running: boolean; is_absent: boolean; peers: Peer[] };
 type ProtocolEvent = {
   type: string;
   peer?: Peer["peer"];
@@ -41,6 +42,7 @@ function App() {
   const [hostname, setHostname] = useState("");
   const [localAddress, setLocalAddress] = useState<string | null>(null);
   const [peers, setPeers] = useState<Peer[]>([]);
+  const [isAbsent, setIsAbsent] = useState(false);
   const [selectedTarget, setSelectedTarget] = useState("");
   const [message, setMessage] = useState("");
   const [activity, setActivity] = useState<string[]>([]);
@@ -57,6 +59,7 @@ function App() {
     try {
       const snapshot = await invoke<Snapshot>("get_snapshot");
       setPeers(snapshot.peers);
+      setIsAbsent(snapshot.is_absent);
       setSelectedTarget((current) =>
         snapshot.peers.some((peer) => peer.address === current)
           ? current
@@ -140,12 +143,27 @@ function App() {
     }
   }
 
+  async function setPresence(absent: boolean) {
+    setBusy(true);
+    setError(null);
+    try {
+      await invoke("set_presence", { isAbsent: absent });
+      setIsAbsent(absent);
+      setActivity((items) => [(absent ? "Absence" : "Presence") + " announced", ...items].slice(0, 30));
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function stopSession() {
     setBusy(true);
     setError(null);
     try {
       await invoke("stop_session");
       setLocalAddress(null);
+      setIsAbsent(false);
       setPeers([]);
       setActivity((items) => ["Session stopped", ...items].slice(0, 30));
     } catch (cause) {
@@ -218,9 +236,13 @@ function App() {
                 </div>
                 <div className="actions">
                   <button className="secondary" onClick={discover} disabled={busy}>Discover</button>
+                  <button className="secondary" onClick={() => void setPresence(!isAbsent)} disabled={busy}>
+                    {isAbsent ? "Return to presence" : "Set absence"}
+                  </button>
                   <button className="quiet" onClick={stopSession} disabled={busy}>Stop session</button>
                 </div>
               </div>
+              <p className="presence-status">Local status: <strong>{isAbsent ? "Absent" : "Present"}</strong></p>
               <div className="peer-heading"><h2>Peers</h2><span>{peers.length} observed</span></div>
               {peers.length === 0 ? (
                 <div className="empty-state">No peers discovered yet. Check the discovery target and network firewall.</div>
@@ -232,7 +254,7 @@ function App() {
                         <span className="peer-avatar">{decodeIdentity(peer.peer.identity.username).slice(0, 2).toUpperCase()}</span>
                         <span className="peer-meta">
                           <strong>{identityLabel(peer.peer)}</strong>
-                          <small>{peer.address} · {peer.peer.supports_utf8 ? "UTF-8" : "CP932"}</small>
+                          <small>{peer.address} · {peer.peer.supports_utf8 ? "UTF-8" : "CP932"} · {peer.peer.is_absent ? "Absent" : "Present"}</small>
                         </span>
                         <span className="peer-check">{selectedTarget === peer.address ? "●" : "○"}</span>
                       </button>

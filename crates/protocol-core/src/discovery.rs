@@ -160,7 +160,10 @@ pub fn apply_discovery_event(
                 username: identity.username(),
                 hostname: identity.hostname(),
             },
-        ProtocolEvent::MessageReceived { .. } =>
+        ProtocolEvent::MessageReceived { .. }
+        | ProtocolEvent::FileOfferReceived { .. }
+        | ProtocolEvent::AbsenceInfoRequested { .. }
+        | ProtocolEvent::AbsenceInfoReceived { .. } =>
             return Err(DiscoveryError::NonDiscoveryEvent),
     };
 

@@ -148,6 +148,20 @@ pub enum AppEvent {
         decoded_text: Option<String>,
         decode_error: Option<TextDecodeFailure>,
     },
+    FileOfferReceived {
+        packet_id: u64,
+        sender: PeerIdentityDto,
+        message: Vec<u8>,
+        file_id: u64,
+        filename: Vec<u8>,
+        size: u64,
+        modified_time: u64,
+        attributes: u32,
+        encoding: TextEncoding,
+    },
+    AbsenceInfoRequested {
+        requester: PeerIdentityDto,
+    },
 }
 
 /// Application-level form of the discovery origin.
@@ -313,6 +327,45 @@ impl ApplicationSession {
                     peers_changed: false,
                 })
             }
+            ProtocolEvent::FileOfferReceived {
+                packet_id,
+                sender,
+                message,
+                encoding,
+                attachment,
+            } => Ok(SessionUpdate {
+                event: AppEvent::FileOfferReceived {
+                    packet_id,
+                    sender: PeerIdentityDto::from_borrowed(sender),
+                    message: message.to_vec(),
+                    file_id: attachment.file_id,
+                    filename: attachment.filename.to_vec(),
+                    size: attachment.size,
+                    modified_time: attachment.modified_time,
+                    attributes: attachment.attributes,
+                    encoding: encoding.into(),
+                },
+                response_action: None,
+                peers_changed: false,
+            }),
+            ProtocolEvent::AbsenceInfoRequested { requester } => Ok(SessionUpdate {
+                event: AppEvent::AbsenceInfoRequested {
+                    requester: PeerIdentityDto::from_borrowed(requester),
+                },
+                response_action: None,
+                peers_changed: false,
+            }),
+            ProtocolEvent::AbsenceInfoReceived { sender, body } => Ok(SessionUpdate {
+                event: AppEvent::MessageReceived {
+                    sender: PeerIdentityDto::from_borrowed(sender),
+                    body: body.to_vec(),
+                    encoding: TextEncoding::Utf8,
+                    decoded_text: String::from_utf8(body.to_vec()).ok(),
+                    decode_error: None,
+                },
+                response_action: None,
+                peers_changed: false,
+            }),
             ProtocolEvent::PeerJoined {
                 identity,
                 kind,

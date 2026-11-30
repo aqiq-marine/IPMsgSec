@@ -4,7 +4,9 @@
 //! not perform I/O, mutate peer state, decode text, or interpret command data
 //! beyond the command identifier already classified by the parser.
 
+use crate::attachment::{Attachment, AttachmentParseError, parse_attachment_offer};
 use crate::discovery_metadata::{DiscoveryDataError, parse_discovery_data};
+use crate::file_request::{FileDataRequest, FileRequestParseError, parse_file_data_request};
 use crate::parser::{CommandKind, Packet};
 use crate::state::MAX_IDENTITY_BYTES;
 use vstd::prelude::*;
@@ -22,6 +24,11 @@ pub const IPMSG_ABSENCEOPT: u32 = 0x0000_0100;
 
 /// IPMSG_UTF8OPT: marks a message body encoded as UTF-8.
 pub const IPMSG_UTF8OPT: u32 = 0x0080_0000;
+pub const IPMSG_GETABSENCEINFO: u8 = 0x50;
+pub const IPMSG_SENDABSENCEINFO: u8 = 0x51;
+
+/// IPMSG_FILEATTACHOPT: the SENDMSG additional data contains attachments.
+pub const IPMSG_FILEATTACHOPT: u32 = 0x0020_0000;
 
 /// Text encoding selected by the wire-level UTF-8 option.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,6 +93,15 @@ pub enum ProtocolEvent<'a> {
         body: &'a [u8],
         encoding: MessageEncoding,
     },
+    FileOfferReceived {
+        packet_id: u64,
+        sender: PeerIdentity<'a>,
+        message: &'a [u8],
+        encoding: MessageEncoding,
+        attachment: Attachment<'a>,
+    },
+    AbsenceInfoRequested { requester: PeerIdentity<'a> },
+    AbsenceInfoReceived { sender: PeerIdentity<'a>, body: &'a [u8] },
 }
 
 /// A parsed packet that cannot be represented by the current protocol model.
@@ -100,6 +116,8 @@ pub enum ProtocolError {
     EmptyMessageBody,
     MessageBodyTooLong,
     UnsupportedMessageExtension,
+    InvalidAttachment,
+    InvalidFileDataRequest,
     InvalidDiscoveryExtension,
 }
 
@@ -117,6 +135,12 @@ pub closed spec fn protocol_event_well_formed(event: &ProtocolEvent) -> bool {
         ProtocolEvent::PeerDeparted(identity) =>
             peer_identity_well_formed(identity),
         ProtocolEvent::MessageReceived { sender, .. } =>
+            peer_identity_well_formed(sender),
+        ProtocolEvent::FileOfferReceived { sender, .. } =>
+            peer_identity_well_formed(sender),
+        ProtocolEvent::AbsenceInfoRequested { requester } =>
+            peer_identity_well_formed(requester),
+        ProtocolEvent::AbsenceInfoReceived { sender, .. } =>
             peer_identity_well_formed(sender),
     }
 }
@@ -166,6 +190,8 @@ pub fn classify_packet<'a>(
         CommandKind::AnswerEntry => command_id == 3,
         CommandKind::BroadcastAbsence => command_id == 4,
         CommandKind::SendMessage => command_id == 32,
+        CommandKind::GetAbsenceInfo => command_id == 0x50,
+        CommandKind::SendAbsenceInfo => command_id == 0x51,
         CommandKind::Unsupported(expected) => command_id == expected,
     };
     if !command_matches || packet.option_flags != (packet.command_word & !0xffu32) {
@@ -173,7 +199,7 @@ pub fn classify_packet<'a>(
     }
 
     if let CommandKind::SendMessage = packet.command {
-        if packet.option_flags & !IPMSG_UTF8OPT != 0 {
+        if packet.option_flags & !(IPMSG_UTF8OPT | IPMSG_FILEATTACHOPT) != 0 {
             return Err(ProtocolError::UnsupportedOptions {
                 command_id,
                 flags: packet.option_flags,
@@ -182,12 +208,26 @@ pub fn classify_packet<'a>(
         if packet.additional_data.is_empty() {
             return Err(ProtocolError::EmptyMessageBody);
         }
-        if packet.additional_data.len() > MAX_MESSAGE_BODY_BYTES {
+        let message_body = match packet.additional_data.iter().position(|byte| *byte == 0) {
+            Some(nul) if packet.option_flags & IPMSG_FILEATTACHOPT != 0 => &packet.additional_data[..nul],
+            Some(_) => return Err(ProtocolError::UnsupportedMessageExtension),
+            None => packet.additional_data,
+        };
+        if message_body.is_empty() {
+            return Err(ProtocolError::EmptyMessageBody);
+        }
+        if message_body.len() > MAX_MESSAGE_BODY_BYTES {
             return Err(ProtocolError::MessageBodyTooLong);
         }
-        if packet.additional_data.contains(&0) {
+        if packet.option_flags & IPMSG_FILEATTACHOPT == 0 && packet.additional_data.contains(&0) {
             return Err(ProtocolError::UnsupportedMessageExtension);
         }
+    }
+
+    if matches!(packet.command, CommandKind::GetAbsenceInfo | CommandKind::SendAbsenceInfo)
+        && packet.option_flags != 0
+    {
+        return Err(ProtocolError::UnsupportedOptions { command_id, flags: packet.option_flags });
     }
 
     let supports_utf8 = match packet.command {
@@ -258,22 +298,77 @@ pub fn classify_packet<'a>(
             },
         CommandKind::BroadcastExit =>
             ProtocolEvent::PeerDeparted(identity),
-        CommandKind::SendMessage =>
-            ProtocolEvent::MessageReceived {
-                sender: identity,
-                body: packet.additional_data,
-                encoding: if packet.option_flags & IPMSG_UTF8OPT != 0 {
-                    MessageEncoding::Utf8
-                } else {
-                    MessageEncoding::Cp932
-                },
-            },
+        CommandKind::SendMessage => {
+            let encoding = if packet.option_flags & IPMSG_UTF8OPT != 0 {
+                MessageEncoding::Utf8
+            } else {
+                MessageEncoding::Cp932
+            };
+            if packet.option_flags & IPMSG_FILEATTACHOPT != 0 {
+                let offer = parse_attachment_offer(packet.additional_data).map_err(|error| match error {
+                    AttachmentParseError::MissingMessage
+                    | AttachmentParseError::MissingField
+                    | AttachmentParseError::EmptyField
+                    | AttachmentParseError::InvalidHex
+                    | AttachmentParseError::NumericOverflow
+                    | AttachmentParseError::FilenameTooLong
+                    | AttachmentParseError::InvalidFilenameEscape
+                    | AttachmentParseError::UnsupportedFileKind
+                    | AttachmentParseError::UnsupportedExtension
+                    | AttachmentParseError::MultipleAttachments => ProtocolError::InvalidAttachment,
+                })?;
+                ProtocolEvent::FileOfferReceived {
+                    packet_id: packet.packet_number,
+                    sender: identity,
+                    message: offer.message,
+                    encoding,
+                    attachment: offer.attachment,
+                }
+            } else {
+                ProtocolEvent::MessageReceived {
+                    sender: identity,
+                    body: packet.additional_data,
+                    encoding,
+                }
+            }
+        }
+        CommandKind::GetAbsenceInfo => ProtocolEvent::AbsenceInfoRequested { requester: identity },
+        CommandKind::SendAbsenceInfo => ProtocolEvent::AbsenceInfoReceived {
+            sender: identity,
+            body: packet.additional_data,
+        },
         CommandKind::Unsupported(command_id) =>
             return Err(ProtocolError::UnsupportedCommand(command_id)),
     };
 
     assert(protocol_event_well_formed(&event));
     Ok(event)
+}
+
+/// Validate a TCP `IPMSG_GETFILEDATA` packet after its common envelope has
+/// been framed by the transport boundary.
+///
+/// TCP stream framing is intentionally not inferred here. The caller must
+/// provide exactly one bounded IPMSG packet and the transport must ensure that
+/// the packet came from the expected peer.
+pub fn classify_file_data_request<'a>(
+    packet: &Packet<'a>,
+) -> Result<(PeerIdentity<'a>, FileDataRequest), ProtocolError> {
+    if (packet.command_word & 0xff) as u8 != 0x60
+        || packet.option_flags != (packet.command_word & !0xffu32)
+        || packet.option_flags != 0
+    {
+        return Err(ProtocolError::UnsupportedCommand((packet.command_word & 0xff) as u8));
+    }
+    let identity = make_identity(packet.username, packet.hostname)?;
+    let request = parse_file_data_request(packet.additional_data).map_err(|error| match error {
+        FileRequestParseError::Empty
+        | FileRequestParseError::MissingField
+        | FileRequestParseError::ExtraField
+        | FileRequestParseError::InvalidHex
+        | FileRequestParseError::NumericOverflow => ProtocolError::InvalidFileDataRequest,
+    })?;
+    Ok((identity, request))
 }
 
 } // verus!
@@ -299,6 +394,8 @@ mod tests {
                 CommandKind::AnswerEntry => 3,
                 CommandKind::BroadcastAbsence => 4,
                 CommandKind::SendMessage => 32,
+                CommandKind::GetAbsenceInfo => 0x50,
+                CommandKind::SendAbsenceInfo => 0x51,
                 CommandKind::Unsupported(id) => id as u32,
             },
             command,
@@ -354,6 +451,42 @@ mod tests {
                 username: b"alice",
                 hostname: b"workstation",
             }))
+        );
+    }
+
+    #[test]
+    fn classifies_absence_info_request_and_response() {
+        let request = packet(b"alice", b"workstation", CommandKind::GetAbsenceInfo, b"");
+        assert!(matches!(
+            classify_packet(&request),
+            Ok(ProtocolEvent::AbsenceInfoRequested { requester })
+                if requester.username() == b"alice" && requester.hostname() == b"workstation"
+        ));
+
+        let response = packet(
+            b"alice",
+            b"workstation",
+            CommandKind::SendAbsenceInfo,
+            b"Please contact me later",
+        );
+        assert!(matches!(
+            classify_packet(&response),
+            Ok(ProtocolEvent::AbsenceInfoReceived { sender, body })
+                if sender.username() == b"alice" && body == b"Please contact me later"
+        ));
+    }
+
+    #[test]
+    fn rejects_absence_info_options() {
+        let mut request = packet(b"alice", b"pc", CommandKind::GetAbsenceInfo, b"");
+        request.command_word = 0x1000_0050;
+        request.option_flags = 0x1000_0000;
+        assert_eq!(
+            classify_packet(&request),
+            Err(ProtocolError::UnsupportedOptions {
+                command_id: 0x50,
+                flags: 0x1000_0000,
+            })
         );
     }
 
@@ -422,6 +555,49 @@ mod tests {
             classify_packet(&extension),
             Err(ProtocolError::UnsupportedMessageExtension)
         );
+    }
+
+    #[test]
+    fn classifies_a_regular_file_offer_without_opening_or_decoding_a_path() {
+        let mut parsed = packet(
+            b"alice",
+            b"workstation",
+            CommandKind::SendMessage,
+            b"see file\0002:report::2026.txt:10:5:1:",
+        );
+        parsed.command_word = IPMSG_FILEATTACHOPT | 32;
+        parsed.option_flags = IPMSG_FILEATTACHOPT;
+        assert!(matches!(
+            classify_packet(&parsed),
+            Ok(ProtocolEvent::FileOfferReceived {
+                message,
+                attachment,
+                encoding: MessageEncoding::Cp932,
+                ..
+            }) if message == b"see file"
+                && attachment.file_id == 2
+                && attachment.filename == b"report::2026.txt"
+                && attachment.size == 0x10
+        ));
+    }
+
+    #[test]
+    fn classifies_a_get_file_data_request_after_transport_framing() {
+        let parsed = Packet {
+            version: 1,
+            packet_number: 9,
+            username: b"alice",
+            hostname: b"workstation",
+            command_word: 0x60,
+            command: CommandKind::Unsupported(0x60),
+            option_flags: 0,
+            additional_data: b"2:10:20",
+        };
+        let (identity, request) = classify_file_data_request(&parsed).unwrap();
+        assert_eq!(identity.username(), b"alice");
+        assert_eq!(request.packet_id, 2);
+        assert_eq!(request.file_id, 0x10);
+        assert_eq!(request.offset, 0x20);
     }
 
     #[test]

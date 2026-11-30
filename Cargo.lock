@@ -61,6 +61,7 @@ name = "ipmsgsec-app"
 version = "0.1.0"
 dependencies = [
  "ipmsgsec-protocol-core",
+ "ipmsgsec-transport-tcp",
  "ipmsgsec-transport-udp",
  "serde",
 ]
@@ -78,6 +79,13 @@ name = "ipmsgsec-protocol-core"
 version = "0.1.0"
 dependencies = [
  "vstd",
+]
+
+[[package]]
+name = "ipmsgsec-transport-tcp"
+version = "0.1.0"
+dependencies = [
+ "ipmsgsec-protocol-core",
 ]
 
 [[package]]

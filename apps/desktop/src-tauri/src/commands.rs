@@ -15,6 +15,7 @@ pub struct DesktopPeerEndpoint {
 #[derive(Serialize)]
 pub struct DesktopSessionSnapshot {
     pub running: bool,
+    pub is_absent: bool,
     pub peers: Vec<DesktopPeerEndpoint>,
 }
 
@@ -72,6 +73,7 @@ pub fn get_snapshot(state: State<'_, DesktopState>) -> Result<DesktopSessionSnap
         .map_err(|error| error.to_string())?;
     Ok(DesktopSessionSnapshot {
         running: snapshot.running,
+        is_absent: snapshot.is_absent,
         peers: snapshot
             .peers
             .into_iter()
@@ -81,6 +83,14 @@ pub fn get_snapshot(state: State<'_, DesktopState>) -> Result<DesktopSessionSnap
             })
             .collect(),
     })
+}
+
+#[tauri::command]
+pub fn set_presence(state: State<'_, DesktopState>, is_absent: bool) -> Result<(), String> {
+    state
+        .handle()?
+        .set_presence(is_absent)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

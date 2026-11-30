@@ -18,6 +18,8 @@ pub enum CommandKind {
     AnswerEntry,
     BroadcastAbsence,
     SendMessage,
+    GetAbsenceInfo,
+    SendAbsenceInfo,
     Unsupported(u8),
 }
 
@@ -184,13 +186,17 @@ pub open spec fn command_matches(command: CommandKind, command_id: u8) -> bool
         CommandKind::AnswerEntry => command_id == 3,
         CommandKind::BroadcastAbsence => command_id == 4,
         CommandKind::SendMessage => command_id == 32,
+        CommandKind::GetAbsenceInfo => command_id == 0x50,
+        CommandKind::SendAbsenceInfo => command_id == 0x51,
         CommandKind::Unsupported(other) =>
             other == command_id
             && command_id != 1
             && command_id != 2
             && command_id != 3
             && command_id != 4
-            && command_id != 32,
+            && command_id != 32
+            && command_id != 0x50
+            && command_id != 0x51,
     }
 }
 
@@ -205,6 +211,8 @@ fn classify_command(command_id: u8) -> (result: CommandKind)
         3 => CommandKind::AnswerEntry,
         4 => CommandKind::BroadcastAbsence,
         32 => CommandKind::SendMessage,
+        0x50 => CommandKind::GetAbsenceInfo,
+        0x51 => CommandKind::SendAbsenceInfo,
         other => CommandKind::Unsupported(other),
     }
 }

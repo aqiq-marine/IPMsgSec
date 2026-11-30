@@ -61,6 +61,8 @@ This is a compatibility/security trade-off: unknown data is not mislabeled as ma
 | IPMSG_BR_EXIT | 0x00000002 (2) | Broadcast departure |
 | IPMSG_ANSENTRY | 0x00000003 (3) | Reply to entry |\n| IPMSG_BR_ABSENCE | 0x00000004 (4) | Presence/absence status and nickname/group update |
 | IPMSG_SENDMSG | 0x00000020 (32) | Send a text message |
+| IPMSG_GETABSENCEINFO | 0x00000050 (80) | Request the current absence notice text |
+| IPMSG_SENDABSENCEINFO | 0x00000051 (81) | Return the current absence notice text |
 
 These command values are confirmed in upstream src/ipmsg.h. The implementation accepts `IPMSG_CAPUTF8OPT` on BR_ENTRY, ANSENTRY, and BR_ABSENCE discovery packets, and accepts `IPMSG_ABSENCEOPT` on those same presence-announcement commands. `IPMSG_UTF8OPT` remains limited to SENDMSG. Other SENDMSG flags, including SENDCHECK, remain unsupported. BR_EXIT does not carry the UTF-8 capability flag. Unsupported option combinations must never be reinterpreted as another command.
 
@@ -93,6 +95,13 @@ The CLI chooses the message encoding per destination:
 The upstream protocol draft specifies that `IPMSG_CAPUTF8OPT` is advertised on BR_ENTRY, ANSENTRY, and BR_ABSENCE. All three commands are now classified. BR_ABSENCE is represented as a peer-presence update; `IPMSG_ABSENCEOPT` indicates absence mode, and a BR_ABSENCE packet without that flag represents a return to presence. BR-family packets must not set `IPMSG_UTF8OPT`; instead, the implementation parses the documented UTF-8 metadata extension after the legacy nickname/group area. The bounded parser recognizes `UN:`, `HN:`, `NN:`, and `GN:` lines, validates their UTF-8, rejects duplicate known keys and malformed/truncated lines, and gives these values precedence over the legacy header/additional-data fields. UTF-8 validation and marker scanning are implemented directly over bounded byte slices so the parser remains compatible with Verus' supported library surface. The parsed nickname/group are exposed as borrowed values on `ProtocolEvent::PeerJoined`. The peer-table persists canonical username/hostname, UTF-8 capability, and absence status. Nickname and group are exposed on the protocol event but are not yet retained in the peer-table or rendered by the UI.
 
 The first UTF-8 increment does not request `IPMSG_SENDCHECKOPT`, send `IPMSG_RECVMSG` acknowledgements, implement retries, or interpret NUL-separated attachment extensions. The protocol-core models capability and message-encoding decisions; the encoding_rs conversion, UDP adapter, and CLI remain unverified boundaries.
+
+Absence-information requests are bounded, option-free commands. The application
+responds to `IPMSG_GETABSENCEINFO` with `IPMSG_SENDABSENCEINFO`; while local
+absence mode is active it returns the configured bounded notice, otherwise it
+returns the compatibility text `Not absence mode`. Automatic replies to normal
+`IPMSG_SENDMSG` packets and `IPMSG_AUTORETOPT` loop prevention remain outside the
+current implementation.
 
 ## Parser requirements
 

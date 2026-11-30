@@ -12,9 +12,9 @@ use std::net::{SocketAddr, UdpSocket};
 use encoding_rs::{SHIFT_JIS, UTF_8};
 
 use ipmsgsec_protocol_core::{
-    BoundedDatagram, IPMSG_CAPUTF8OPT, IPMSG_UTF8OPT, MAX_IDENTITY_BYTES, MAX_MESSAGE_BODY_BYTES,
-    MAX_PACKET_SIZE, MessageEncoding, ParseError, ProtocolAction, ProtocolError, ProtocolEvent,
-    ReplyTarget, classify_packet, parse_packet,
+    BoundedDatagram, IPMSG_ABSENCEOPT, IPMSG_CAPUTF8OPT, IPMSG_FILEATTACHOPT, IPMSG_UTF8OPT,
+    MAX_IDENTITY_BYTES, MAX_MESSAGE_BODY_BYTES, MAX_PACKET_SIZE, MessageEncoding, ParseError,
+    ProtocolAction, ProtocolError, ProtocolEvent, ReplyTarget, classify_packet, parse_packet,
 };
 
 /// Conventional IP Messenger UDP port. Binding remains an explicit caller choice.
@@ -219,6 +219,36 @@ fn encode_identity_command(
     Ok(packet)
 }
 
+/// Encode an IPMSG_BR_ABSENCE presence announcement (command 4).
+///
+/// The additional data is bounded by the complete datagram limit; the caller
+/// owns command-specific nickname/group policy. A missing absence flag means
+/// a return to presence.
+pub fn encode_broadcast_absence(
+    packet_number: u64,
+    username: &[u8],
+    hostname: &[u8],
+    is_absent: bool,
+    additional_data: &[u8],
+) -> Result<Vec<u8>, EncodeError> {
+    let mut packet = encode_identity_command(
+        packet_number,
+        username,
+        hostname,
+        4 | IPMSG_CAPUTF8OPT | if is_absent { IPMSG_ABSENCEOPT } else { 0 },
+    )?;
+    if additional_data.contains(&0) {
+        return Err(EncodeError::ContainsNul);
+    }
+    if packet.len().checked_add(additional_data.len()).is_none()
+        || packet.len() + additional_data.len() > MAX_PACKET_SIZE
+    {
+        return Err(EncodeError::PacketTooLarge);
+    }
+    packet.extend_from_slice(additional_data);
+    Ok(packet)
+}
+
 /// Encode an IPMSG_ANSENTRY response (command 3).
 pub fn encode_answer_entry(
     packet_number: u64,
@@ -244,6 +274,32 @@ pub fn encode_broadcast_exit(
     hostname: &[u8],
 ) -> Result<Vec<u8>, EncodeError> {
     encode_identity_command(packet_number, username, hostname, 2)
+}
+
+/// Encode an IPMSG_SENDABSENCEINFO response (command 0x51).
+pub fn encode_send_absence_info(
+    packet_number: u64,
+    username: &[u8],
+    hostname: &[u8],
+    body: &[u8],
+) -> Result<Vec<u8>, EncodeError> {
+    if body.is_empty() || body.len() > MAX_MESSAGE_BODY_BYTES {
+        return Err(if body.is_empty() {
+            EncodeError::EmptyMessage
+        } else {
+            EncodeError::MessageTooLong
+        });
+    }
+    if body.contains(&0) {
+        return Err(EncodeError::ContainsNul);
+    }
+    let mut packet = encode_identity_command(packet_number, username, hostname, 0x51)?;
+    if packet.len().checked_add(body.len()).is_none() || packet.len() + body.len() > MAX_PACKET_SIZE
+    {
+        return Err(EncodeError::PacketTooLarge);
+    }
+    packet.extend_from_slice(body);
+    Ok(packet)
 }
 
 /// Encode application text using the selected wire encoding.
@@ -371,6 +427,104 @@ pub fn encode_send_message(
         body,
         MessageEncoding::Cp932,
     )
+}
+
+/// Encode a bounded single-regular-file attachment offer.
+///
+/// The filename remains wire-escaped (`::` for `:`); filesystem and path
+/// policy stay outside this transport crate.
+pub fn encode_file_offer(
+    packet_number: u64,
+    username: &[u8],
+    hostname: &[u8],
+    message: &[u8],
+    filename: &[u8],
+    file_id: u64,
+    size: u64,
+    modified_time: u64,
+    file_attributes: u32,
+    encoding: MessageEncoding,
+) -> Result<Vec<u8>, EncodeError> {
+    let mut packet = encode_identity_command(
+        packet_number,
+        username,
+        hostname,
+        32 | IPMSG_FILEATTACHOPT
+            | match encoding {
+                MessageEncoding::Utf8 => IPMSG_UTF8OPT,
+                MessageEncoding::Cp932 => 0,
+            },
+    )?;
+    if message.is_empty() {
+        return Err(EncodeError::EmptyMessage);
+    }
+    if message.len() > MAX_MESSAGE_BODY_BYTES {
+        return Err(EncodeError::MessageTooLong);
+    }
+    if message.contains(&0) {
+        return Err(EncodeError::ContainsNul);
+    }
+    match encoding {
+        MessageEncoding::Utf8 => {
+            let text = std::str::from_utf8(message).map_err(|_| EncodeError::InvalidUtf8)?;
+            if text
+                .chars()
+                .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+            {
+                return Err(EncodeError::UnsupportedControl);
+            }
+        }
+        MessageEncoding::Cp932 => {
+            let (text, had_errors) = SHIFT_JIS.decode_without_bom_handling(message);
+            if had_errors {
+                return Err(EncodeError::UnrepresentableCp932);
+            }
+            if text
+                .chars()
+                .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+            {
+                return Err(EncodeError::UnsupportedControl);
+            }
+        }
+    }
+    if filename.is_empty()
+        || filename.len() > 255
+        || filename.contains(&0)
+        || filename.contains(&b'\x07')
+    {
+        return Err(EncodeError::UnsupportedControl);
+    }
+    if file_attributes & 0xff != 1 {
+        return Err(EncodeError::UnsupportedControl);
+    }
+    let escaped_name =
+        filename
+            .iter()
+            .fold(Vec::with_capacity(filename.len()), |mut value, byte| {
+                if *byte == b':' {
+                    value.push(b':');
+                }
+                value.push(*byte);
+                value
+            });
+    let mut metadata = Vec::new();
+    metadata.extend_from_slice(format!("{:x}:", file_id).as_bytes());
+    metadata.extend_from_slice(&escaped_name);
+    metadata.extend_from_slice(
+        format!(":{:x}:{:x}:{:x}:", size, modified_time, file_attributes).as_bytes(),
+    );
+    let total = packet
+        .len()
+        .saturating_add(message.len())
+        .saturating_add(1)
+        .saturating_add(metadata.len());
+    if total > MAX_PACKET_SIZE {
+        return Err(EncodeError::PacketTooLarge);
+    }
+    packet.extend_from_slice(message);
+    packet.push(0);
+    packet.extend_from_slice(&metadata);
+    Ok(packet)
 }
 
 /// A deliberately small UDP socket adapter.
@@ -531,6 +685,39 @@ mod tests {
             classify_packet(&parsed_exit),
             Ok(ProtocolEvent::PeerDeparted(_))
         ));
+    }
+
+    #[test]
+    fn encodes_absence_and_return_to_presence() {
+        let absent = encode_broadcast_absence(12, b"alice", b"host", true, b"away").unwrap();
+        let present = encode_broadcast_absence(13, b"alice", b"host", false, b"home").unwrap();
+        let absent_packet = parse_packet(&absent).unwrap();
+        let present_packet = parse_packet(&present).unwrap();
+        assert_eq!(absent_packet.command, CommandKind::BroadcastAbsence);
+        assert_eq!(
+            absent_packet.option_flags,
+            IPMSG_CAPUTF8OPT | IPMSG_ABSENCEOPT
+        );
+        assert_eq!(absent_packet.additional_data, b"away");
+        assert_eq!(present_packet.option_flags, IPMSG_CAPUTF8OPT);
+        assert_eq!(present_packet.additional_data, b"home");
+    }
+
+    #[test]
+    fn rejects_nul_in_absence_additional_data() {
+        assert_eq!(
+            encode_broadcast_absence(1, b"alice", b"host", true, b"away\0group"),
+            Err(EncodeError::ContainsNul)
+        );
+    }
+
+    #[test]
+    fn encodes_absence_info_response() {
+        let bytes = encode_send_absence_info(14, b"alice", b"host", b"Not now").unwrap();
+        let packet = parse_packet(&bytes).unwrap();
+        assert_eq!(packet.command, CommandKind::SendAbsenceInfo);
+        assert_eq!(packet.option_flags, 0);
+        assert_eq!(packet.additional_data, b"Not now");
     }
 
     #[test]

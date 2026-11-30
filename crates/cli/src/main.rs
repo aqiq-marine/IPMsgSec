@@ -17,6 +17,7 @@ struct Config {
     message: Option<String>,
     username: String,
     hostname: String,
+    absent: bool,
     duration: Duration,
 }
 
@@ -24,6 +25,7 @@ fn usage() -> &'static str {
     r#"Usage: ipmsgsec-cli --bind <IPv4:port> --announce-to <IPv4:port>...
        --username <ASCII-name> --hostname <ASCII-host>
        [--send-to <IPv4:port>... --message <text>]
+       [--absent]
        [--duration-secs <seconds>]
 
 Example (LAN broadcast and a direct text message):
@@ -46,11 +48,16 @@ where
     let mut message = None;
     let mut username = None;
     let mut hostname = None;
+    let mut absent = false;
     let mut duration_secs = DEFAULT_DURATION_SECS;
 
     while let Some(flag) = args.next() {
         if flag == "--help" || flag == "-h" {
             return Err(usage().to_owned());
+        }
+        if flag == "--absent" {
+            absent = true;
+            continue;
         }
         let value = args
             .next()
@@ -134,6 +141,7 @@ where
         message,
         username,
         hostname,
+        absent,
         duration: Duration::from_secs(duration_secs),
     })
 }
@@ -193,6 +201,13 @@ fn run(config: Config) -> Result<(), String> {
         .map_err(|error| format!("cannot start application session: {error}"))?;
     let handle = service.handle();
 
+    if config.absent {
+        handle
+            .set_presence(true)
+            .map_err(|error| format!("could not announce absence: {error}"))?;
+        println!("Announced absence mode");
+    }
+
     let mut pending_send_to = config.send_to.clone();
     if !pending_send_to.is_empty() {
         println!(
@@ -233,6 +248,18 @@ fn run(config: Config) -> Result<(), String> {
                     decoded_text.as_deref(),
                     decode_error,
                 ),
+                AppEvent::FileOfferReceived {
+                    sender,
+                    filename,
+                    size,
+                    ..
+                } => println!(
+                    "File offer from {}@{} via {source}: {} bytes ({})",
+                    String::from_utf8_lossy(&sender.username),
+                    String::from_utf8_lossy(&sender.hostname),
+                    size,
+                    String::from_utf8_lossy(&filename)
+                ),
                 AppEvent::PeerJoined { change, .. } => {
                     println!("Peer joined from {source} ({change:?})");
                     if let Some(index) = pending_send_to.iter().position(|target| *target == source)
@@ -268,6 +295,13 @@ fn run(config: Config) -> Result<(), String> {
                             .collect();
                         display_peers(&peers);
                     }
+                }
+                AppEvent::AbsenceInfoRequested { requester } => {
+                    println!(
+                        "Absence information requested by {}@{}",
+                        String::from_utf8_lossy(&requester.username),
+                        String::from_utf8_lossy(&requester.hostname)
+                    );
                 }
             },
             Ok(ipmsgsec_app::SessionEvent::MessageSubmitted { .. }) => {}
@@ -357,6 +391,15 @@ mod tests {
         assert_eq!(config.username, "alice");
         assert_eq!(config.hostname, "workstation");
         assert_eq!(config.duration, Duration::from_secs(DEFAULT_DURATION_SECS));
+        assert!(!config.absent);
+    }
+
+    #[test]
+    fn parses_absent_presence_flag_without_a_value() {
+        let mut values = args();
+        values.push("--absent".to_owned());
+        let config = parse_config(values).unwrap();
+        assert!(config.absent);
     }
 
     #[test]

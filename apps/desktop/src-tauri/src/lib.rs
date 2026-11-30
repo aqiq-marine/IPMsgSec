@@ -20,6 +20,7 @@ pub fn run() {
             commands::start_session,
             commands::discover,
             commands::get_snapshot,
+            commands::set_presence,
             commands::send_message,
             commands::stop_session,
         ])

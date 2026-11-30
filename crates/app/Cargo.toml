@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 ipmsgsec-protocol-core = { path = "../protocol-core" }
 ipmsgsec-transport-udp = { path = "../transport-udp" }
+ipmsgsec-transport-tcp = { path = "../transport-tcp" }
 serde = { version = "1", features = ["derive"] }
 
 [lints]
