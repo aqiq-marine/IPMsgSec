@@ -18,9 +18,9 @@ use ipmsgsec_transport_tcp::{
     serve_validated_file_range,
 };
 use ipmsgsec_transport_udp::{
-    RECEIVE_BUFFER_SIZE, ReceiveError, UdpTransport, encode_broadcast_absence,
+    FileOfferPacket, RECEIVE_BUFFER_SIZE, ReceiveError, UdpTransport, encode_broadcast_absence,
     encode_broadcast_entry, encode_broadcast_exit, encode_file_offer, encode_send_absence_info,
-    FileOfferPacket, encode_text_body,
+    encode_text_body,
 };
 
 use crate::{AppEvent, ApplicationSession, PeerInfo, TextEncoding, encode_message_for_peer};
