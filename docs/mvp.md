@@ -2,9 +2,11 @@
 
 ## Objective
 
-Deliver the smallest useful IP Messenger-compatible LAN text messenger that also provides a manageable first target for Rust + Verus verification.
+This document records the scope of the initial minimum viable product (MVP): the smallest useful IP Messenger-compatible LAN text messenger that also provides a manageable first target for Rust + Verus verification.
 
-The MVP is a protocol experiment and security engineering project, not a claim of complete compatibility or production readiness.
+The MVP was a protocol experiment and security engineering milestone, not a claim of complete compatibility or production readiness. It is not the project's long-term product scope. As decided in [ADR 0013: Move beyond the MVP toward IP Messenger compatibility](adr/0013-move-beyond-mvp-toward-ip-messenger-compatibility.md), IPMsgSec's long-term goal is to become a practical, interoperable implementation compatible with the upstream IP Messenger protocol and representative official clients. Compatibility will be expanded incrementally, feature by feature, with documented wire semantics, security review, automated tests, and reproducible interoperability evidence.
+
+Accordingly, the exclusions and milestones below describe the **initial MVP**, not permanent project non-goals. They must be read together with ADR 0013 and the current compatibility matrix; they do not imply that the project will permanently omit those features or that the current implementation already provides full IP Messenger compatibility.
 
 ## User-visible behavior
 
@@ -17,7 +19,7 @@ A user should be able to run two instances on a local network, discover the othe
 3. **Minimal runtime:** a CLI is sufficient. UDP is the initial transport. Socket operations remain outside the verified protocol core.
 4. **Verification:** parse arbitrary byte slices within a documented maximum packet size; return a validated typed packet or structured error; prove parser bounds/totality properties and state invariant preservation for the modeled subset; prove parse failure cannot partially mutate state; document uncovered code.
 
-## Excluded functionality
+## Excluded functionality from the initial MVP
 
 - File transfer, file listing, attachments, and filesystem writes based on received names.
 - Authentication, encryption, key management, and trust-on-first-use.
@@ -71,9 +73,9 @@ A user should be able to run two instances on a local network, discover the othe
 - Add commands incrementally, one decision/protocol note at a time.
 - Preserve proof coverage as parser and state machine grow.
 
-## Non-goals for the first release
+## Guarantees not provided by the initial MVP
 
-The MVP does not promise resistance to traffic flooding, confidentiality, sender authentication, reliable delivery, or complete compatibility. These require separate designs and threat-model updates.
+The initial MVP did not promise resistance to traffic flooding, confidentiality, sender authentication, reliable delivery, or complete compatibility. These require separate designs and threat-model updates. The long-term compatibility objective adopted by ADR 0013 does not waive these requirements: each feature must be implemented and documented within its reviewed security and verification scope.
 
 
 ## Wire-level starting point
