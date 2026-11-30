@@ -208,10 +208,24 @@ pub fn classify_packet<'a>(
         if packet.additional_data.is_empty() {
             return Err(ProtocolError::EmptyMessageBody);
         }
-        let message_body = match packet.additional_data.iter().position(|byte| *byte == 0) {
-            Some(nul) if packet.option_flags & IPMSG_FILEATTACHOPT != 0 => &packet.additional_data[..nul],
-            Some(_) => return Err(ProtocolError::UnsupportedMessageExtension),
-            None => packet.additional_data,
+        let mut nul_index = 0usize;
+        while nul_index < packet.additional_data.len()
+            invariant nul_index <= packet.additional_data.len(),
+            decreases packet.additional_data.len() - nul_index,
+        {
+            if packet.additional_data[nul_index] == 0 {
+                break;
+            }
+            nul_index += 1;
+        }
+        let message_body = if nul_index < packet.additional_data.len() {
+            if packet.option_flags & IPMSG_FILEATTACHOPT != 0 {
+                &packet.additional_data[..nul_index]
+            } else {
+                return Err(ProtocolError::UnsupportedMessageExtension);
+            }
+        } else {
+            packet.additional_data
         };
         if message_body.is_empty() {
             return Err(ProtocolError::EmptyMessageBody);
@@ -563,7 +577,7 @@ mod tests {
             b"alice",
             b"workstation",
             CommandKind::SendMessage,
-            b"see file\0002:report::2026.txt:10:5:1:",
+            b"see file\x002:report::2026.txt:10:5:1:",
         );
         parsed.command_word = IPMSG_FILEATTACHOPT | 32;
         parsed.option_flags = IPMSG_FILEATTACHOPT;
