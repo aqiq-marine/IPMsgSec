@@ -429,22 +429,36 @@ pub fn encode_send_message(
     )
 }
 
-/// Encode a bounded single-regular-file attachment offer.
+/// Parameters for encoding a bounded single-regular-file attachment offer.
 ///
 /// The filename remains wire-escaped (`::` for `:`); filesystem and path
 /// policy stay outside this transport crate.
-pub fn encode_file_offer(
-    packet_number: u64,
-    username: &[u8],
-    hostname: &[u8],
-    message: &[u8],
-    filename: &[u8],
-    file_id: u64,
-    size: u64,
-    modified_time: u64,
-    file_attributes: u32,
-    encoding: MessageEncoding,
-) -> Result<Vec<u8>, EncodeError> {
+pub struct FileOfferPacket<'a> {
+    pub packet_number: u64,
+    pub username: &'a [u8],
+    pub hostname: &'a [u8],
+    pub message: &'a [u8],
+    pub filename: &'a [u8],
+    pub file_id: u64,
+    pub size: u64,
+    pub modified_time: u64,
+    pub file_attributes: u32,
+    pub encoding: MessageEncoding,
+}
+
+pub fn encode_file_offer(offer: FileOfferPacket<'_>) -> Result<Vec<u8>, EncodeError> {
+    let FileOfferPacket {
+        packet_number,
+        username,
+        hostname,
+        message,
+        filename,
+        file_id,
+        size,
+        modified_time,
+        file_attributes,
+        encoding,
+    } = offer;
     let mut packet = encode_identity_command(
         packet_number,
         username,
