@@ -20,6 +20,7 @@ use ipmsgsec_transport_tcp::{
 use ipmsgsec_transport_udp::{
     RECEIVE_BUFFER_SIZE, ReceiveError, UdpTransport, encode_broadcast_absence,
     encode_broadcast_entry, encode_broadcast_exit, encode_file_offer, encode_send_absence_info,
+    FileOfferPacket,
     encode_text_body,
 };
 
@@ -416,18 +417,18 @@ fn send_file_offer(
     let wire_encoding = encoding.into();
     let body = encode_text_body(&message, wire_encoding)
         .map_err(|_| ServiceError::MessageEncodingFailed)?;
-    let packet = encode_file_offer(
-        packet_id,
-        &config.username,
-        &config.hostname,
-        &body,
-        file_name.as_bytes(),
-        packet_id,
-        metadata.len(),
-        0,
-        1,
-        wire_encoding,
-    )
+    let packet = encode_file_offer(FileOfferPacket {
+        packet_number: packet_id,
+        username: &config.username,
+        hostname: &config.hostname,
+        message: &body,
+        filename: file_name.as_bytes(),
+        file_id: packet_id,
+        size: metadata.len(),
+        modified_time: 0,
+        file_attributes: 1,
+        encoding: wire_encoding,
+    })
     .map_err(|_| ServiceError::MessageEncodingFailed)?;
     let sent = transport
         .send_to(target, &packet)
