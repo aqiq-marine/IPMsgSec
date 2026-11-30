@@ -118,7 +118,10 @@ pub fn parse_attachment_offer<'a>(
         return Err(AttachmentParseError::FilenameTooLong);
     }
     let mut escape_index = 0usize;
-    while escape_index < filename.len() {
+    while escape_index < filename.len()
+        invariant escape_index <= filename.len(),
+        decreases filename.len() - escape_index,
+    {
         if filename[escape_index] == b':' {
             if escape_index + 1 >= filename.len() || filename[escape_index + 1] != b':' {
                 return Err(AttachmentParseError::InvalidFilenameEscape);
