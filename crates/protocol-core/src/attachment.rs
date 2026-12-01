@@ -115,12 +115,20 @@ pub fn parse_attachment_offer<'a>(
     }
     assert(nul < bytes.len());
     let message = &bytes[..nul];
-    if message.is_empty() {
-        return Err(AttachmentParseError::MissingMessage);
-    }
     let metadata_start = nul + 1;
     assert(metadata_start <= bytes.len());
-    let metadata = &bytes[metadata_start..];
+    let metadata_with_separator = &bytes[metadata_start..];
+    let metadata = if let Some(separator) = metadata_with_separator
+        .iter()
+        .position(|byte| *byte == b'\x07')
+    {
+        if separator + 1 != metadata_with_separator.len() {
+            return Err(AttachmentParseError::MultipleAttachments);
+        }
+        &metadata_with_separator[..separator]
+    } else {
+        metadata_with_separator
+    };
     if metadata.is_empty() {
         return Err(AttachmentParseError::MissingField);
     }
@@ -190,13 +198,21 @@ mod tests {
     }
 
     #[test]
+    fn accepts_an_attachment_without_a_message_body() {
+        let offer = parse_attachment_offer(b"\x001:report.txt:10:5:1:\x07").unwrap();
+        assert!(offer.message.is_empty());
+        assert_eq!(offer.attachment.filename, b"report.txt");
+        assert_eq!(offer.attachment.size, 0x10);
+    }
+
+    #[test]
     fn rejects_missing_nul_and_multiple_files() {
         assert_eq!(
             parse_attachment_offer(b"hello:1:a:1:1:1:"),
             Err(AttachmentParseError::MissingMessage)
         );
         assert_eq!(
-            parse_attachment_offer(b"hello\x001:a:1:1:1:\x072:b:1:1:1:"),
+            parse_attachment_offer(b"hello\x001:a:1:1:1:\x072:b:1:1:1:\x07"),
             Err(AttachmentParseError::MultipleAttachments)
         );
     }

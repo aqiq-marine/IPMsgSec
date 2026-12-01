@@ -235,20 +235,31 @@ fn run(config: Config) -> Result<(), String> {
             }
             Ok(ipmsgsec_app::SessionEvent::Protocol { source, event }) => match event {
                 AppEvent::MessageReceived {
+                    packet_id,
                     sender,
                     body,
                     encoding,
+                    read_check_requested,
                     decoded_text,
                     decode_error,
                     ..
-                } => display_message(
-                    &sender,
-                    source,
-                    &body,
-                    encoding,
-                    decoded_text.as_deref(),
-                    decode_error,
-                ),
+                } => {
+                    display_message(
+                        &sender,
+                        source,
+                        &body,
+                        encoding,
+                        decoded_text.as_deref(),
+                        decode_error,
+                    );
+                    if read_check_requested {
+                        if let Err(error) = handle.mark_message_read(source, packet_id) {
+                            eprintln!("could not send READMSG to {source}: {error}");
+                        } else {
+                            println!("Sent READMSG for packet {packet_id} to {source}");
+                        }
+                    }
+                }
                 AppEvent::FileOfferReceived {
                     sender,
                     filename,
@@ -302,6 +313,13 @@ fn run(config: Config) -> Result<(), String> {
                         "Absence information requested by {}@{}",
                         String::from_utf8_lossy(&requester.username),
                         String::from_utf8_lossy(&requester.hostname)
+                    );
+                }
+                AppEvent::MessageRead { packet_id, reader } => {
+                    println!(
+                        "Message {packet_id} was read by {}@{}",
+                        reader.username.escape_ascii(),
+                        reader.hostname.escape_ascii()
                     );
                 }
             },

@@ -13,7 +13,8 @@ use ipmsgsec_protocol_core::{
 };
 use ipmsgsec_transport_udp::{
     DecodeError, EncodeError, InboundError, ReceivedDatagram, decode_text_body,
-    encode_send_message_with_encoding, encode_text_body,
+    encode_send_message_with_encoding, encode_send_message_with_encoding_and_options,
+    encode_text_body,
 };
 use serde::{Deserialize, Serialize};
 
@@ -151,9 +152,14 @@ pub enum AppEvent {
         body: Vec<u8>,
         encoding: TextEncoding,
         send_check_requested: bool,
+        read_check_requested: bool,
         sealed: bool,
         decoded_text: Option<String>,
         decode_error: Option<TextDecodeFailure>,
+    },
+    MessageRead {
+        packet_id: u64,
+        reader: PeerIdentityDto,
     },
     FileOfferReceived {
         packet_id: u64,
@@ -318,6 +324,7 @@ impl ApplicationSession {
                 body,
                 encoding,
                 send_check_requested,
+                read_check_requested,
                 sealed,
             } => {
                 let decoded = decode_text_body(body, encoding);
@@ -332,6 +339,7 @@ impl ApplicationSession {
                         body: body.to_vec(),
                         encoding: encoding.into(),
                         send_check_requested,
+                        read_check_requested,
                         sealed,
                         decoded_text,
                         decode_error,
@@ -347,6 +355,25 @@ impl ApplicationSession {
                     peers_changed: false,
                 })
             }
+            ProtocolEvent::MessageRead {
+                packet_id,
+                reader,
+                answer_requested,
+            } => Ok(SessionUpdate {
+                event: AppEvent::MessageRead {
+                    packet_id,
+                    reader: PeerIdentityDto::from_borrowed(reader),
+                },
+                response_action: if answer_requested {
+                    Some(ProtocolAction::SendAnswerReadMessage {
+                        target: received.reply_target(),
+                        packet_id,
+                    })
+                } else {
+                    None
+                },
+                peers_changed: false,
+            }),
             ProtocolEvent::FileOfferReceived {
                 packet_id,
                 sender,
@@ -382,6 +409,7 @@ impl ApplicationSession {
                     body: body.to_vec(),
                     encoding: TextEncoding::Utf8,
                     send_check_requested: false,
+                    read_check_requested: false,
                     sealed: false,
                     decoded_text: String::from_utf8(body.to_vec()).ok(),
                     decode_error: None,
@@ -481,6 +509,35 @@ pub fn encode_message_for_peer(
         local_hostname,
         &body,
         encoding,
+    )
+    .map_err(ApplicationError::Encode)?;
+    Ok(EncodedMessage {
+        bytes,
+        encoding: encoding.into(),
+    })
+}
+
+/// Encode text while requesting a read/open notification from the peer.
+pub fn encode_message_for_peer_with_read_check(
+    packet_number: u64,
+    local_username: &[u8],
+    local_hostname: &[u8],
+    text: &str,
+    peer_supports_utf8: bool,
+) -> Result<EncodedMessage, ApplicationError> {
+    let encoding = if peer_supports_utf8 {
+        MessageEncoding::Utf8
+    } else {
+        MessageEncoding::Cp932
+    };
+    let body = encode_text_body(text, encoding).map_err(ApplicationError::Encode)?;
+    let bytes = encode_send_message_with_encoding_and_options(
+        packet_number,
+        local_username,
+        local_hostname,
+        &body,
+        encoding,
+        ipmsgsec_protocol_core::IPMSG_READCHECKOPT,
     )
     .map_err(ApplicationError::Encode)?;
     Ok(EncodedMessage {

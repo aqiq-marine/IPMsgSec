@@ -28,6 +28,10 @@ pub const IPMSG_UTF8OPT: u32 = 0x0080_0000;
 pub const IPMSG_SENDCHECKOPT: u32 = 0x0000_0100;
 /// Mark a message as sealed; opening/deletion notifications are not yet sent.
 pub const IPMSG_SECRETOPT: u32 = 0x0000_0200;
+/// Request a read/open notification for a SENDMSG packet.
+pub const IPMSG_READCHECKOPT: u32 = 0x0010_0000;
+pub const IPMSG_READMSG: u8 = 0x30;
+pub const IPMSG_ANSREADMSG: u8 = 0x32;
 pub const IPMSG_GETABSENCEINFO: u8 = 0x50;
 pub const IPMSG_SENDABSENCEINFO: u8 = 0x51;
 
@@ -104,7 +108,13 @@ pub enum ProtocolEvent<'a> {
         body: &'a [u8],
         encoding: MessageEncoding,
         send_check_requested: bool,
+        read_check_requested: bool,
         sealed: bool,
+    },
+    MessageRead {
+        packet_id: u64,
+        reader: PeerIdentity<'a>,
+        answer_requested: bool,
     },
     FileOfferReceived {
         packet_id: u64,
@@ -123,6 +133,16 @@ pub enum ProtocolError {
     InvalidIdentity,
     UnsupportedCommand(u8),
     InconsistentPacket,
+    /// A READMSG/ANSREADMSG packet did not contain a bounded decimal packet
+    /// number. The prefix is limited to eight bytes and is intended only for
+    /// diagnostics; message bodies are never included here.
+    MalformedReadNotification {
+        command_id: u8,
+        flags: u32,
+        additional_len: usize,
+        prefix: [u8; 8],
+        prefix_len: u8,
+    },
     /// A recognized command carries option bits whose semantics are not implemented.
     /// The raw flags remain available on the parsed Packet for diagnostics or future support.
     UnsupportedOptions { command_id: u8, flags: u32 },
@@ -132,6 +152,47 @@ pub enum ProtocolError {
     InvalidAttachment,
     InvalidFileDataRequest,
     InvalidDiscoveryExtension,
+}
+
+fn read_notification_diagnostic(
+    command_id: u8,
+    flags: u32,
+    additional_data: &[u8],
+) -> ProtocolError {
+    let mut prefix = [0_u8; 8];
+    let prefix_len = additional_data.len().min(prefix.len());
+    prefix[..prefix_len].copy_from_slice(&additional_data[..prefix_len]);
+    ProtocolError::MalformedReadNotification {
+        command_id,
+        flags,
+        additional_len: additional_data.len(),
+        prefix,
+        prefix_len: prefix_len as u8,
+    }
+}
+
+fn parse_read_notification_id(
+    command_id: u8,
+    flags: u32,
+    additional_data: &[u8],
+) -> Result<u64, ProtocolError> {
+    let end = additional_data
+        .iter()
+        .position(|byte| matches!(byte, 0 | b'\r' | b'\n'))
+        .unwrap_or(additional_data.len());
+    if additional_data[end..]
+        .iter()
+        .any(|byte| !matches!(byte, 0 | b'\r' | b'\n'))
+    {
+        return Err(read_notification_diagnostic(
+            command_id,
+            flags,
+            additional_data,
+        ));
+    }
+    crate::parser::parse_decimal(&additional_data[..end]).map_err(|_| {
+        read_notification_diagnostic(command_id, flags, additional_data)
+    })
 }
 
 pub closed spec fn peer_identity_well_formed(identity: &PeerIdentity) -> bool {
@@ -149,6 +210,8 @@ pub closed spec fn protocol_event_well_formed(event: &ProtocolEvent) -> bool {
             peer_identity_well_formed(identity),
         ProtocolEvent::MessageReceived { sender, .. } =>
             peer_identity_well_formed(sender),
+        ProtocolEvent::MessageRead { reader, .. } =>
+            peer_identity_well_formed(reader),
         ProtocolEvent::FileOfferReceived { sender, .. } =>
             peer_identity_well_formed(sender),
         ProtocolEvent::AbsenceInfoRequested { requester } =>
@@ -203,6 +266,8 @@ pub fn classify_packet<'a>(
         CommandKind::AnswerEntry => command_id == 3,
         CommandKind::BroadcastAbsence => command_id == 4,
         CommandKind::SendMessage => command_id == 32,
+        CommandKind::ReadMessage => command_id == IPMSG_READMSG,
+        CommandKind::AnswerReadMessage => command_id == IPMSG_ANSREADMSG,
         CommandKind::GetAbsenceInfo => command_id == 0x50,
         CommandKind::SendAbsenceInfo => command_id == 0x51,
         CommandKind::Unsupported(expected) => command_id == expected,
@@ -211,13 +276,14 @@ pub fn classify_packet<'a>(
         return Err(ProtocolError::InconsistentPacket);
     }
 
-    if let CommandKind::SendMessage = packet.command {
+    let message_body = if let CommandKind::SendMessage = packet.command {
         if packet.option_flags
             & !(IPMSG_UTF8OPT
                 | IPMSG_CAPUTF8OPT
                 | IPMSG_FILEATTACHOPT
                 | IPMSG_SENDCHECKOPT
-                | IPMSG_SECRETOPT)
+                | IPMSG_SECRETOPT
+                | IPMSG_READCHECKOPT)
             != 0
         {
             return Err(ProtocolError::UnsupportedOptions {
@@ -225,7 +291,8 @@ pub fn classify_packet<'a>(
                 flags: packet.option_flags,
             });
         }
-        if packet.additional_data.is_empty() {
+        let is_file_offer = packet.option_flags & IPMSG_FILEATTACHOPT != 0;
+        if packet.additional_data.is_empty() && !is_file_offer {
             return Err(ProtocolError::EmptyMessageBody);
         }
         let mut nul_index = 0usize;
@@ -242,21 +309,23 @@ pub fn classify_packet<'a>(
             if packet.option_flags & IPMSG_FILEATTACHOPT != 0 {
                 &packet.additional_data[..nul_index]
             } else {
-                return Err(ProtocolError::UnsupportedMessageExtension);
+                // Plain-text compatibility mode: preserve the displayable
+                // prefix while leaving the unsupported suffix uninterpreted.
+                &packet.additional_data[..nul_index]
             }
         } else {
             packet.additional_data
         };
-        if message_body.is_empty() {
+        if message_body.is_empty() && !is_file_offer {
             return Err(ProtocolError::EmptyMessageBody);
         }
         if message_body.len() > MAX_MESSAGE_BODY_BYTES {
             return Err(ProtocolError::MessageBodyTooLong);
         }
-        if packet.option_flags & IPMSG_FILEATTACHOPT == 0 && packet.additional_data.contains(&0) {
-            return Err(ProtocolError::UnsupportedMessageExtension);
-        }
-    }
+        message_body
+    } else {
+        packet.additional_data
+    };
 
     if matches!(packet.command, CommandKind::GetAbsenceInfo | CommandKind::SendAbsenceInfo)
         && packet.option_flags != 0
@@ -368,11 +437,33 @@ pub fn classify_packet<'a>(
                 ProtocolEvent::MessageReceived {
                     packet_id: packet.packet_number,
                     sender: identity,
-                    body: packet.additional_data,
+                    body: message_body,
                     encoding,
                     send_check_requested: packet.option_flags & IPMSG_SENDCHECKOPT != 0,
+                    read_check_requested: packet.option_flags & IPMSG_READCHECKOPT != 0,
                     sealed: packet.option_flags & IPMSG_SECRETOPT != 0,
                 }
+            }
+        }
+        CommandKind::ReadMessage | CommandKind::AnswerReadMessage => {
+            if packet.command == CommandKind::ReadMessage
+                && packet.option_flags & !IPMSG_READCHECKOPT != 0
+            {
+                return Err(ProtocolError::UnsupportedOptions {
+                    command_id,
+                    flags: packet.option_flags,
+                });
+            }
+            let packet_id = parse_read_notification_id(
+                command_id,
+                packet.option_flags,
+                packet.additional_data,
+            )?;
+            ProtocolEvent::MessageRead {
+                packet_id,
+                reader: identity,
+                answer_requested: packet.command == CommandKind::ReadMessage
+                    && packet.option_flags & IPMSG_READCHECKOPT != 0,
             }
         }
         CommandKind::GetAbsenceInfo => ProtocolEvent::AbsenceInfoRequested { requester: identity },
@@ -437,6 +528,8 @@ mod tests {
                 CommandKind::AnswerEntry => 3,
                 CommandKind::BroadcastAbsence => 4,
                 CommandKind::SendMessage => 32,
+                CommandKind::ReadMessage => 0x30,
+                CommandKind::AnswerReadMessage => 0x32,
                 CommandKind::GetAbsenceInfo => 0x50,
                 CommandKind::SendAbsenceInfo => 0x51,
                 CommandKind::Unsupported(id) => id as u32,
@@ -574,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_empty_oversized_and_extension_message_bodies() {
+    fn rejects_empty_and_oversized_message_bodies() {
         let empty = packet(b"alice", b"workstation", CommandKind::SendMessage, b"");
         assert_eq!(
             classify_packet(&empty),
@@ -599,10 +692,10 @@ mod tests {
             CommandKind::SendMessage,
             b"body\0attachment",
         );
-        assert_eq!(
+        assert!(matches!(
             classify_packet(&extension),
-            Err(ProtocolError::UnsupportedMessageExtension)
-        );
+            Ok(ProtocolEvent::MessageReceived { body, .. }) if body == b"body"
+        ));
     }
 
     #[test]
@@ -611,7 +704,7 @@ mod tests {
             b"alice",
             b"workstation",
             CommandKind::SendMessage,
-            b"see file\x002:report::2026.txt:10:5:1:",
+            b"see file\x002:report::2026.txt:10:5:1:\x07",
         );
         parsed.command_word = IPMSG_FILEATTACHOPT | 32;
         parsed.option_flags = IPMSG_FILEATTACHOPT;
@@ -625,6 +718,28 @@ mod tests {
             }) if message == b"see file"
                 && attachment.file_id == 2
                 && attachment.filename == b"report::2026.txt"
+                && attachment.size == 0x10
+        ));
+    }
+
+    #[test]
+    fn classifies_a_file_offer_without_a_message_body() {
+        let mut parsed = packet(
+            b"alice",
+            b"workstation",
+            CommandKind::SendMessage,
+            b"\x001:report.txt:10:5:1:",
+        );
+        parsed.command_word = IPMSG_FILEATTACHOPT | 32;
+        parsed.option_flags = IPMSG_FILEATTACHOPT;
+        assert!(matches!(
+            classify_packet(&parsed),
+            Ok(ProtocolEvent::FileOfferReceived {
+                message,
+                attachment,
+                ..
+            }) if message.is_empty()
+                && attachment.filename == b"report.txt"
                 && attachment.size == 0x10
         ));
     }
@@ -663,6 +778,22 @@ mod tests {
             classify_packet(&parsed),
             Err(ProtocolError::InconsistentPacket)
         );
+    }
+
+    #[test]
+    fn accepts_common_read_notification_terminators() {
+        for suffix in [b"\0".as_slice(), b"\r\n".as_slice()] {
+            let mut read = packet(b"alice", b"pc", CommandKind::ReadMessage, b"7");
+            let mut body = b"7".to_vec();
+            body.extend_from_slice(suffix);
+            read.additional_data = &body;
+            read.command_word = IPMSG_READCHECKOPT | IPMSG_READMSG as u32;
+            read.option_flags = IPMSG_READCHECKOPT;
+            assert!(matches!(
+                classify_packet(&read),
+                Ok(ProtocolEvent::MessageRead { packet_id: 7, .. })
+            ));
+        }
     }
 
     #[test]
@@ -795,6 +926,61 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn accepts_read_check_and_classifies_read_notifications() {
+        let mut message = packet(b"alice", b"pc", CommandKind::SendMessage, b"hello");
+        message.command_word = IPMSG_UTF8OPT | IPMSG_READCHECKOPT | 32;
+        message.option_flags = IPMSG_UTF8OPT | IPMSG_READCHECKOPT;
+        assert!(matches!(
+            classify_packet(&message),
+            Ok(ProtocolEvent::MessageReceived {
+                packet_id: 7,
+                read_check_requested: true,
+                ..
+            })
+        ));
+
+        let mut read = packet(b"alice", b"pc", CommandKind::ReadMessage, b"7");
+        read.command_word = IPMSG_READCHECKOPT | IPMSG_READMSG as u32;
+        read.option_flags = IPMSG_READCHECKOPT;
+        assert!(matches!(
+            classify_packet(&read),
+            Ok(ProtocolEvent::MessageRead {
+                packet_id: 7,
+                answer_requested: true,
+                ..
+            })
+        ));
+
+        let mut answer = packet(b"alice", b"pc", CommandKind::AnswerReadMessage, b"7");
+        answer.command_word = IPMSG_ANSREADMSG as u32;
+        assert!(matches!(
+            classify_packet(&answer),
+            Ok(ProtocolEvent::MessageRead {
+                packet_id: 7,
+                answer_requested: false,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn rejects_malformed_read_notification_ids() {
+        let mut read = packet(b"alice", b"pc", CommandKind::ReadMessage, b"not-a-number");
+        read.command_word = IPMSG_READCHECKOPT | IPMSG_READMSG as u32;
+        read.option_flags = IPMSG_READCHECKOPT;
+        assert_eq!(
+            classify_packet(&read),
+            Err(ProtocolError::MalformedReadNotification {
+                command_id: IPMSG_READMSG,
+                flags: IPMSG_READCHECKOPT,
+                additional_len: 12,
+                prefix: *b"not-a-nu",
+                prefix_len: 8,
+            })
+        );
     }
 
     #[test]

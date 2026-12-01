@@ -12,9 +12,10 @@ use std::net::{SocketAddr, UdpSocket};
 use encoding_rs::{SHIFT_JIS, UTF_8};
 
 use ipmsgsec_protocol_core::{
-    BoundedDatagram, IPMSG_ABSENCEOPT, IPMSG_CAPUTF8OPT, IPMSG_FILEATTACHOPT, IPMSG_UTF8OPT,
-    MAX_IDENTITY_BYTES, MAX_MESSAGE_BODY_BYTES, MAX_PACKET_SIZE, MessageEncoding, ParseError,
-    ProtocolAction, ProtocolError, ProtocolEvent, ReplyTarget, classify_packet, parse_packet,
+    BoundedDatagram, IPMSG_ABSENCEOPT, IPMSG_ANSREADMSG, IPMSG_CAPUTF8OPT, IPMSG_FILEATTACHOPT,
+    IPMSG_READCHECKOPT, IPMSG_READMSG, IPMSG_UTF8OPT, MAX_IDENTITY_BYTES, MAX_MESSAGE_BODY_BYTES,
+    MAX_PACKET_SIZE, MessageEncoding, ParseError, ProtocolAction, ProtocolError, ProtocolEvent,
+    ReplyTarget, classify_packet, parse_packet,
 };
 
 /// Conventional IP Messenger UDP port. Binding remains an explicit caller choice.
@@ -319,6 +320,46 @@ pub fn encode_receive_check(
     Ok(packet)
 }
 
+/// Encode an IPMSG_READMSG notification for an opened message.
+pub fn encode_read_message(
+    packet_number: u64,
+    username: &[u8],
+    hostname: &[u8],
+    original_packet_id: u64,
+) -> Result<Vec<u8>, EncodeError> {
+    let mut packet = encode_identity_command(
+        packet_number,
+        username,
+        hostname,
+        IPMSG_READMSG as u32 | IPMSG_READCHECKOPT,
+    )?;
+    let body = original_packet_id.to_string();
+    if packet.len().checked_add(body.len()).is_none() || packet.len() + body.len() > MAX_PACKET_SIZE
+    {
+        return Err(EncodeError::PacketTooLarge);
+    }
+    packet.extend_from_slice(body.as_bytes());
+    Ok(packet)
+}
+
+/// Encode an IPMSG_ANSREADMSG response for a read notification.
+pub fn encode_answer_read_message(
+    packet_number: u64,
+    username: &[u8],
+    hostname: &[u8],
+    original_packet_id: u64,
+) -> Result<Vec<u8>, EncodeError> {
+    let mut packet =
+        encode_identity_command(packet_number, username, hostname, IPMSG_ANSREADMSG as u32)?;
+    let body = original_packet_id.to_string();
+    if packet.len().checked_add(body.len()).is_none() || packet.len() + body.len() > MAX_PACKET_SIZE
+    {
+        return Err(EncodeError::PacketTooLarge);
+    }
+    packet.extend_from_slice(body.as_bytes());
+    Ok(packet)
+}
+
 /// Encode application text using the selected wire encoding.
 ///
 /// CP932 is used for peers that have not advertised IPMSG_CAPUTF8OPT.
@@ -381,6 +422,28 @@ pub fn encode_send_message_with_encoding(
     body: &[u8],
     encoding: MessageEncoding,
 ) -> Result<Vec<u8>, EncodeError> {
+    encode_send_message_with_encoding_and_options(
+        packet_number,
+        username,
+        hostname,
+        body,
+        encoding,
+        0,
+    )
+}
+
+/// Encode a SENDMSG packet with an additional supported message option.
+pub fn encode_send_message_with_encoding_and_options(
+    packet_number: u64,
+    username: &[u8],
+    hostname: &[u8],
+    body: &[u8],
+    encoding: MessageEncoding,
+    extra_options: u32,
+) -> Result<Vec<u8>, EncodeError> {
+    if extra_options & !IPMSG_READCHECKOPT != 0 {
+        return Err(EncodeError::UnsupportedControl);
+    }
     if body.is_empty() {
         return Err(EncodeError::EmptyMessage);
     }
@@ -418,7 +481,12 @@ pub fn encode_send_message_with_encoding(
         MessageEncoding::Utf8 => IPMSG_UTF8OPT,
         MessageEncoding::Cp932 => 0,
     };
-    let mut packet = encode_identity_command(packet_number, username, hostname, 32 | option)?;
+    let mut packet = encode_identity_command(
+        packet_number,
+        username,
+        hostname,
+        32 | option | extra_options,
+    )?;
     if packet.len().saturating_add(body.len()) > MAX_PACKET_SIZE {
         return Err(EncodeError::PacketTooLarge);
     }
@@ -674,6 +742,29 @@ impl UdpTransport {
                 }
                 Ok(sent)
             }
+            ProtocolAction::SendAnswerReadMessage { target, packet_id } => {
+                if target != received.reply_target {
+                    return Err(SendError::TargetMismatch);
+                }
+                let payload = encode_answer_read_message(
+                    packet_number,
+                    local_username,
+                    local_hostname,
+                    packet_id,
+                )
+                .map_err(SendError::Encode)?;
+                let sent = self
+                    .socket
+                    .send_to(&payload, received.source)
+                    .map_err(SendError::Io)?;
+                if sent != payload.len() {
+                    return Err(SendError::ShortDatagramWrite {
+                        expected: payload.len(),
+                        actual: sent,
+                    });
+                }
+                Ok(sent)
+            }
         }
     }
 
@@ -818,6 +909,21 @@ mod tests {
             decode_text_body(packet.additional_data, MessageEncoding::Utf8).unwrap(),
             text
         );
+    }
+
+    #[test]
+    fn encodes_read_message_and_answer() {
+        let read = encode_read_message(200, b"alice", b"pc", 123).unwrap();
+        let parsed = parse_packet(&read).unwrap();
+        assert_eq!(parsed.command, CommandKind::ReadMessage);
+        assert_eq!(parsed.option_flags, IPMSG_READCHECKOPT);
+        assert_eq!(parsed.additional_data, b"123");
+
+        let answer = encode_answer_read_message(201, b"alice", b"pc", 123).unwrap();
+        let parsed = parse_packet(&answer).unwrap();
+        assert_eq!(parsed.command, CommandKind::AnswerReadMessage);
+        assert_eq!(parsed.option_flags, 0);
+        assert_eq!(parsed.additional_data, b"123");
     }
 
     #[test]

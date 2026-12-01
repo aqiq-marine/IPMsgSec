@@ -63,10 +63,11 @@ pub use discovery_metadata::{DiscoveryData, DiscoveryDataError, parse_discovery_
 pub use file_request::{FileDataRequest, FileRequestParseError, parse_file_data_request};
 pub use parser::{CommandKind, MAX_PACKET_SIZE, Packet, ParseError, parse_packet};
 pub use protocol::{
-    DISCOVERY_KNOWN_CAPABILITY_FLAGS, IPMSG_ABSENCEOPT, IPMSG_CAPUTF8OPT, IPMSG_FILEATTACHOPT,
-    IPMSG_GETABSENCEINFO, IPMSG_SECRETOPT, IPMSG_SENDABSENCEINFO, IPMSG_SENDCHECKOPT,
-    IPMSG_UTF8OPT, MAX_MESSAGE_BODY_BYTES, MessageEncoding, PeerIdentity, PeerJoinKind,
-    ProtocolError, ProtocolEvent, classify_file_data_request, classify_packet,
+    DISCOVERY_KNOWN_CAPABILITY_FLAGS, IPMSG_ABSENCEOPT, IPMSG_ANSREADMSG, IPMSG_CAPUTF8OPT,
+    IPMSG_FILEATTACHOPT, IPMSG_GETABSENCEINFO, IPMSG_READCHECKOPT, IPMSG_READMSG, IPMSG_SECRETOPT,
+    IPMSG_SENDABSENCEINFO, IPMSG_SENDCHECKOPT, IPMSG_UTF8OPT, MAX_MESSAGE_BODY_BYTES,
+    MessageEncoding, PeerIdentity, PeerJoinKind, ProtocolError, ProtocolEvent,
+    classify_file_data_request, classify_packet,
 };
 pub use state::{
     MAX_IDENTITY_BYTES, MAX_PEERS, Peer, PeerEvent, PeerState, StateError, TransitionOutcome,

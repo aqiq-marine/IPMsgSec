@@ -18,6 +18,8 @@ pub enum CommandKind {
     AnswerEntry,
     BroadcastAbsence,
     SendMessage,
+    ReadMessage,
+    AnswerReadMessage,
     GetAbsenceInfo,
     SendAbsenceInfo,
     Unsupported(u8),
@@ -117,7 +119,7 @@ proof fn decimal_value_push(bytes: Seq<u8>, digit: u8)
 /// Parse a non-empty sequence of ASCII decimal digits as u64.
 /// Overflow is detected before multiplication/addition.
 #[allow(clippy::manual_range_contains)]
-fn parse_decimal(digits: &[u8]) -> (result: Result<u64, ParseError>)
+pub fn parse_decimal(digits: &[u8]) -> (result: Result<u64, ParseError>)
     ensures
         match result {
             Ok(value) =>
@@ -186,6 +188,8 @@ pub open spec fn command_matches(command: CommandKind, command_id: u8) -> bool
         CommandKind::AnswerEntry => command_id == 3,
         CommandKind::BroadcastAbsence => command_id == 4,
         CommandKind::SendMessage => command_id == 32,
+        CommandKind::ReadMessage => command_id == 0x30,
+        CommandKind::AnswerReadMessage => command_id == 0x32,
         CommandKind::GetAbsenceInfo => command_id == 0x50,
         CommandKind::SendAbsenceInfo => command_id == 0x51,
         CommandKind::Unsupported(other) =>
@@ -211,6 +215,8 @@ fn classify_command(command_id: u8) -> (result: CommandKind)
         3 => CommandKind::AnswerEntry,
         4 => CommandKind::BroadcastAbsence,
         32 => CommandKind::SendMessage,
+        0x30 => CommandKind::ReadMessage,
+        0x32 => CommandKind::AnswerReadMessage,
         0x50 => CommandKind::GetAbsenceInfo,
         0x51 => CommandKind::SendAbsenceInfo,
         other => CommandKind::Unsupported(other),

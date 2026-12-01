@@ -19,15 +19,18 @@ use ipmsgsec_transport_tcp::{
 };
 use ipmsgsec_transport_udp::{
     FileOfferPacket, RECEIVE_BUFFER_SIZE, ReceiveError, UdpTransport, encode_broadcast_absence,
-    encode_broadcast_entry, encode_broadcast_exit, encode_file_offer, encode_send_absence_info,
-    encode_text_body,
+    encode_broadcast_entry, encode_broadcast_exit, encode_file_offer, encode_read_message,
+    encode_send_absence_info, encode_text_body,
 };
 
-use crate::{AppEvent, ApplicationSession, PeerInfo, TextEncoding, encode_message_for_peer};
+use crate::{
+    AppEvent, ApplicationSession, PeerInfo, TextEncoding, encode_message_for_peer_with_read_check,
+};
 
 const DEFAULT_QUEUE_CAPACITY: usize = 64;
 const MAX_QUEUE_CAPACITY: usize = 1024;
 const MAX_FILE_OFFERS: usize = 64;
+const MAX_READ_NOTIFICATIONS: usize = 64;
 const RECEIVE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Configuration for one running application session.
@@ -150,6 +153,11 @@ enum WorkerCommand {
         text: String,
         reply: SyncSender<Result<TextEncoding, ServiceError>>,
     },
+    MarkMessageRead {
+        target: SocketAddr,
+        packet_id: u64,
+        reply: SyncSender<Result<(), ServiceError>>,
+    },
     SendFile {
         target: SocketAddr,
         path: PathBuf,
@@ -200,6 +208,21 @@ impl ApplicationHandle {
         self.try_send(WorkerCommand::SendMessage {
             target,
             text: text.into(),
+            reply,
+        })?;
+        result.recv().map_err(|_| ServiceError::WorkerStopped)?
+    }
+
+    /// Notify a peer that one received message has been opened.
+    pub fn mark_message_read(
+        &self,
+        target: SocketAddr,
+        packet_id: u64,
+    ) -> Result<(), ServiceError> {
+        let (reply, result) = mpsc::sync_channel(1);
+        self.try_send(WorkerCommand::MarkMessageRead {
+            target,
+            packet_id,
             reply,
         })?;
         result.recv().map_err(|_| ServiceError::WorkerStopped)?
@@ -707,6 +730,8 @@ fn run_worker(
     let mut peers: HashMap<SocketAddr, PeerInfo> = HashMap::new();
     let mut offers: HashMap<(SocketAddr, u64, u64), FileOffer> = HashMap::new();
     let mut incoming_offers: HashMap<(SocketAddr, u64, u64), IncomingOffer> = HashMap::new();
+    let mut read_notifications: Vec<(SocketAddr, u64)> = Vec::new();
+    let mut pending_read_notifications: Vec<(SocketAddr, u64)> = Vec::new();
     let mut buffer = [0_u8; RECEIVE_BUFFER_SIZE];
 
     emit(
@@ -773,35 +798,76 @@ fn run_worker(
                     let result = match peers.get(&target) {
                         None => Err(ServiceError::PeerNotObserved),
                         Some(peer) => {
-                            let packet_number = packet_numbers.take();
-                            match packet_number.and_then(|number| {
-                                encode_message_for_peer(
+                            match packet_numbers.take().and_then(|number| {
+                                encode_message_for_peer_with_read_check(
                                     number,
                                     &config.username,
                                     &config.hostname,
                                     &text,
                                     peer.supports_utf8,
                                 )
+                                .map(|encoded| (number, encoded))
                                 .map_err(|_| ServiceError::MessageEncodingFailed)
                             }) {
-                                Ok(encoded) => match transport.send_to(target, &encoded.bytes) {
-                                    Ok(sent) if sent == encoded.bytes.len() => {
-                                        emit(
-                                            &events,
-                                            SessionEvent::MessageSubmitted {
-                                                target,
-                                                encoding: encoded.encoding,
-                                            },
-                                            &mut dropped_events,
-                                        );
-                                        Ok(encoded.encoding)
+                                Ok((number, encoded)) => {
+                                    match transport.send_to(target, &encoded.bytes) {
+                                        Ok(sent) if sent == encoded.bytes.len() => {
+                                            if pending_read_notifications.len()
+                                                >= MAX_READ_NOTIFICATIONS
+                                            {
+                                                pending_read_notifications.remove(0);
+                                            }
+                                            pending_read_notifications.push((target, number));
+                                            emit(
+                                                &events,
+                                                SessionEvent::MessageSubmitted {
+                                                    target,
+                                                    encoding: encoded.encoding,
+                                                },
+                                                &mut dropped_events,
+                                            );
+                                            Ok(encoded.encoding)
+                                        }
+                                        _ => Err(ServiceError::DatagramSendFailed),
                                     }
-                                    _ => Err(ServiceError::DatagramSendFailed),
-                                },
+                                }
                                 Err(error) => Err(error),
                             }
                         }
                     };
+                    let _ = reply.send(result);
+                }
+                Ok(WorkerCommand::MarkMessageRead {
+                    target,
+                    packet_id,
+                    reply,
+                }) => {
+                    if read_notifications.contains(&(target, packet_id)) {
+                        let _ = reply.send(Ok(()));
+                        continue;
+                    }
+                    let result = packet_numbers.take().and_then(|number| {
+                        let packet = encode_read_message(
+                            number,
+                            &config.username,
+                            &config.hostname,
+                            packet_id,
+                        )
+                        .map_err(|_| ServiceError::OperationFailed)?;
+                        let sent = transport
+                            .send_to(target, &packet)
+                            .map_err(|_| ServiceError::DatagramSendFailed)?;
+                        if sent != packet.len() {
+                            return Err(ServiceError::DatagramSendFailed);
+                        }
+                        Ok(())
+                    });
+                    if result.is_ok() {
+                        if read_notifications.len() >= MAX_READ_NOTIFICATIONS {
+                            read_notifications.remove(0);
+                        }
+                        read_notifications.push((target, packet_id));
+                    }
                     let _ = reply.send(result);
                 }
                 Ok(WorkerCommand::SendFile {
@@ -953,6 +1019,7 @@ fn run_worker(
                                     ),
                                 }
                             }
+                            AppEvent::MessageRead { .. } => {}
                             AppEvent::MessageReceived { .. }
                             | AppEvent::FileOfferReceived { .. } => {
                                 if let AppEvent::FileOfferReceived {
@@ -1004,14 +1071,29 @@ fn run_worker(
                                 ),
                             }
                         }
-                        emit(
-                            &events,
-                            SessionEvent::Protocol {
-                                source,
-                                event: update.event,
-                            },
-                            &mut dropped_events,
-                        );
+                        let emit_event = match &update.event {
+                            AppEvent::MessageRead { packet_id, .. } => pending_read_notifications
+                                .iter()
+                                .position(|(target, pending)| {
+                                    *target == source && *pending == *packet_id
+                                })
+                                .map(|index| {
+                                    pending_read_notifications.remove(index);
+                                    true
+                                })
+                                .unwrap_or(false),
+                            _ => true,
+                        };
+                        if emit_event {
+                            emit(
+                                &events,
+                                SessionEvent::Protocol {
+                                    source,
+                                    event: update.event,
+                                },
+                                &mut dropped_events,
+                            );
+                        }
                     }
                     Err(error) => emit(
                         &events,

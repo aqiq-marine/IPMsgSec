@@ -31,6 +31,7 @@ impl ReplyTarget {
 pub enum ProtocolAction {
     SendAnswerEntry { target: ReplyTarget },
     SendReceiveCheck { target: ReplyTarget, packet_id: u64 },
+    SendAnswerReadMessage { target: ReplyTarget, packet_id: u64 },
 }
 
 /// A fixed-capacity, ordered action list.
@@ -166,6 +167,7 @@ pub fn apply_discovery_event(
                 hostname: identity.hostname(),
             },
         ProtocolEvent::MessageReceived { .. }
+        | ProtocolEvent::MessageRead { .. }
         | ProtocolEvent::FileOfferReceived { .. }
         | ProtocolEvent::AbsenceInfoRequested { .. }
         | ProtocolEvent::AbsenceInfoReceived { .. } =>
@@ -351,6 +353,7 @@ mod tests {
             body: b"hello",
             encoding: crate::protocol::MessageEncoding::Cp932,
             send_check_requested: false,
+            read_check_requested: false,
             sealed: false,
         };
 
