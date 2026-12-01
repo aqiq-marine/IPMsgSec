@@ -13,6 +13,8 @@ pub struct Peer {
     hostname: Vec<u8>,
     first_seen_at: u64,
     supports_utf8: bool,
+    advertised_capabilities: u32,
+    unknown_capability_bits: u32,
     is_absent: bool,
 }
 
@@ -33,6 +35,14 @@ impl Peer {
         self.supports_utf8
     }
 
+    pub fn advertised_capabilities(&self) -> u32 {
+        self.advertised_capabilities
+    }
+
+    pub fn unknown_capability_bits(&self) -> u32 {
+        self.unknown_capability_bits
+    }
+
     pub fn is_absent(&self) -> bool {
         self.is_absent
     }
@@ -50,6 +60,8 @@ pub enum PeerEvent<'a> {
         hostname: &'a [u8],
         observed_at: u64,
         supports_utf8: bool,
+        advertised_capabilities: u32,
+        unknown_capability_bits: u32,
         is_absent: bool,
     },
     Departed {
@@ -198,6 +210,8 @@ fn copy_peer(peer: &Peer) -> (result: Peer)
         result.hostname@ == peer.hostname@,
         result.first_seen_at == peer.first_seen_at,
         result.supports_utf8 == peer.supports_utf8,
+        result.advertised_capabilities == peer.advertised_capabilities,
+        result.unknown_capability_bits == peer.unknown_capability_bits,
         result.is_absent == peer.is_absent,
 {
     Peer {
@@ -205,6 +219,8 @@ fn copy_peer(peer: &Peer) -> (result: Peer)
         hostname: copy_bytes(peer.hostname.as_slice()),
         first_seen_at: peer.first_seen_at,
         supports_utf8: peer.supports_utf8,
+        advertised_capabilities: peer.advertised_capabilities,
+        unknown_capability_bits: peer.unknown_capability_bits,
         is_absent: peer.is_absent,
     }
 }
@@ -219,6 +235,8 @@ fn copy_state(state: &PeerState) -> (result: PeerState)
             && result.peers@[i].hostname@ == state.peers@[i].hostname@
             && result.peers@[i].first_seen_at == state.peers@[i].first_seen_at
             && result.peers@[i].supports_utf8 == state.peers@[i].supports_utf8
+            && result.peers@[i].advertised_capabilities == state.peers@[i].advertised_capabilities
+            && result.peers@[i].unknown_capability_bits == state.peers@[i].unknown_capability_bits
             && result.peers@[i].is_absent == state.peers@[i].is_absent,
         peer_state_well_formed(&result),
 {
@@ -233,6 +251,8 @@ fn copy_state(state: &PeerState) -> (result: PeerState)
                 && peers@[j].hostname@ == state.peers@[j].hostname@
                 && peers@[j].first_seen_at == state.peers@[j].first_seen_at
                 && peers@[j].supports_utf8 == state.peers@[j].supports_utf8
+                && peers@[j].advertised_capabilities == state.peers@[j].advertised_capabilities
+                && peers@[j].unknown_capability_bits == state.peers@[j].unknown_capability_bits
                 && peers@[j].is_absent == state.peers@[j].is_absent,
         decreases
             state.peers.len() - index,
@@ -249,6 +269,8 @@ fn copy_state(state: &PeerState) -> (result: PeerState)
         && result.peers@[i].hostname@ == state.peers@[i].hostname@
         && result.peers@[i].first_seen_at == state.peers@[i].first_seen_at
         && result.peers@[i].supports_utf8 == state.peers@[i].supports_utf8
+        && result.peers@[i].advertised_capabilities == state.peers@[i].advertised_capabilities
+        && result.peers@[i].unknown_capability_bits == state.peers@[i].unknown_capability_bits
         && result.peers@[i].is_absent == state.peers@[i].is_absent
     by {
         assert(i < result.peers@.len());
@@ -282,6 +304,8 @@ fn append_peer(
     hostname: &[u8],
     observed_at: u64,
     supports_utf8: bool,
+    advertised_capabilities: u32,
+    unknown_capability_bits: u32,
     is_absent: bool,
 ) -> (result: PeerState)
     requires
@@ -304,6 +328,8 @@ fn append_peer(
         hostname: copied_hostname,
         first_seen_at: observed_at,
         supports_utf8,
+        advertised_capabilities,
+        unknown_capability_bits,
         is_absent,
     });
 
@@ -438,6 +464,8 @@ pub fn apply_event(
             hostname,
             observed_at,
             supports_utf8,
+        advertised_capabilities,
+        unknown_capability_bits,
             is_absent,
         } => {
             match found {
@@ -446,8 +474,12 @@ pub fn apply_event(
                     let ghost old_peers = next.peers@;
                     assert(peer_state_well_formed(&next));
                     let changed = next.peers[index].supports_utf8 != supports_utf8
+                        || next.peers[index].advertised_capabilities != advertised_capabilities
+                        || next.peers[index].unknown_capability_bits != unknown_capability_bits
                         || next.peers[index].is_absent != is_absent;
                     next.peers[index].supports_utf8 = supports_utf8;
+                    next.peers[index].advertised_capabilities = advertised_capabilities;
+                    next.peers[index].unknown_capability_bits = unknown_capability_bits;
                     next.peers[index].is_absent = is_absent;
 
                     // The update changes only capability/status fields. Preserve
@@ -498,7 +530,16 @@ pub fn apply_event(
                     if state.peers.len() >= MAX_PEERS {
                         return Err(StateError::TableFull);
                     }
-                    let next = append_peer(state, username, hostname, observed_at, supports_utf8, is_absent);
+                    let next = append_peer(
+                        state,
+                        username,
+                        hostname,
+                        observed_at,
+                        supports_utf8,
+                        advertised_capabilities,
+                        unknown_capability_bits,
+                        is_absent,
+                    );
                     Ok(TransitionResult {
                         state: next,
                         outcome: TransitionOutcome::Added,
@@ -536,6 +577,8 @@ mod tests {
             hostname,
             observed_at,
             supports_utf8: false,
+            advertised_capabilities: 0,
+            unknown_capability_bits: 0,
             is_absent: false,
         }
     }
@@ -585,6 +628,8 @@ mod tests {
                 hostname: b"pc",
                 observed_at: 10,
                 supports_utf8: false,
+                advertised_capabilities: 0,
+                unknown_capability_bits: 0,
                 is_absent: false,
             },
         )
@@ -596,6 +641,8 @@ mod tests {
                 hostname: b"pc",
                 observed_at: 20,
                 supports_utf8: true,
+                advertised_capabilities: 0,
+                unknown_capability_bits: 0,
                 is_absent: false,
             },
         )
@@ -668,6 +715,8 @@ mod tests {
                 hostname: b"pc",
                 observed_at: 20,
                 supports_utf8: false,
+                advertised_capabilities: 0,
+                unknown_capability_bits: 0,
                 is_absent: true,
             },
         )

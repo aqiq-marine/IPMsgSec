@@ -302,6 +302,23 @@ pub fn encode_send_absence_info(
     Ok(packet)
 }
 
+/// Encode an IPMSG_RECVMSG receipt (command 0x21) for an original packet.
+pub fn encode_receive_check(
+    packet_number: u64,
+    username: &[u8],
+    hostname: &[u8],
+    original_packet_id: u64,
+) -> Result<Vec<u8>, EncodeError> {
+    let mut packet = encode_identity_command(packet_number, username, hostname, 0x21)?;
+    let body = original_packet_id.to_string();
+    if packet.len().checked_add(body.len()).is_none() || packet.len() + body.len() > MAX_PACKET_SIZE
+    {
+        return Err(EncodeError::PacketTooLarge);
+    }
+    packet.extend_from_slice(body.as_bytes());
+    Ok(packet)
+}
+
 /// Encode application text using the selected wire encoding.
 ///
 /// CP932 is used for peers that have not advertised IPMSG_CAPUTF8OPT.
@@ -626,6 +643,25 @@ impl UdpTransport {
                 }
                 let payload = encode_answer_entry(packet_number, local_username, local_hostname)
                     .map_err(SendError::Encode)?;
+                let sent = self
+                    .socket
+                    .send_to(&payload, received.source)
+                    .map_err(SendError::Io)?;
+                if sent != payload.len() {
+                    return Err(SendError::ShortDatagramWrite {
+                        expected: payload.len(),
+                        actual: sent,
+                    });
+                }
+                Ok(sent)
+            }
+            ProtocolAction::SendReceiveCheck { target, packet_id } => {
+                if target != received.reply_target {
+                    return Err(SendError::TargetMismatch);
+                }
+                let payload =
+                    encode_receive_check(packet_number, local_username, local_hostname, packet_id)
+                        .map_err(SendError::Encode)?;
                 let sent = self
                     .socket
                     .send_to(&payload, received.source)

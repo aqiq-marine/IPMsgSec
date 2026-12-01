@@ -30,6 +30,7 @@ impl ReplyTarget {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProtocolAction {
     SendAnswerEntry { target: ReplyTarget },
+    SendReceiveCheck { target: ReplyTarget, packet_id: u64 },
 }
 
 /// A fixed-capacity, ordered action list.
@@ -146,6 +147,8 @@ pub fn apply_discovery_event(
         ProtocolEvent::PeerJoined {
             identity,
             supports_utf8,
+            advertised_capabilities,
+            unknown_capability_bits,
             is_absent,
             ..
         } => PeerEvent::Joined {
@@ -153,6 +156,8 @@ pub fn apply_discovery_event(
             hostname: identity.hostname(),
             observed_at,
             supports_utf8: *supports_utf8,
+            advertised_capabilities: *advertised_capabilities,
+            unknown_capability_bits: *unknown_capability_bits,
             is_absent: *is_absent,
         },
         ProtocolEvent::PeerDeparted(identity) =>
@@ -218,6 +223,8 @@ mod tests {
             identity: identity(),
             kind,
             supports_utf8: false,
+            advertised_capabilities: 0,
+            unknown_capability_bits: 0,
             is_absent: false,
             nickname: None,
             group: None,
@@ -339,9 +346,12 @@ mod tests {
     fn message_event_is_rejected_without_changing_input_state() {
         let state = ProtocolState::empty();
         let event = ProtocolEvent::MessageReceived {
+            packet_id: 1,
             sender: identity(),
             body: b"hello",
             encoding: crate::protocol::MessageEncoding::Cp932,
+            send_check_requested: false,
+            sealed: false,
         };
 
         assert_eq!(
@@ -360,6 +370,8 @@ mod tests {
                 identity: PeerIdentity::new(username.as_bytes(), b"pc").unwrap(),
                 kind: PeerJoinKind::AnswerEntry,
                 supports_utf8: false,
+                advertised_capabilities: 0,
+                unknown_capability_bits: 0,
                 is_absent: false,
                 nickname: None,
                 group: None,
@@ -386,6 +398,8 @@ mod tests {
             identity: identity(),
             kind: PeerJoinKind::BroadcastAbsence,
             supports_utf8: true,
+            advertised_capabilities: 0,
+            unknown_capability_bits: 0,
             is_absent: true,
             nickname: Some(b"away"),
             group: Some(b"chemistry"),

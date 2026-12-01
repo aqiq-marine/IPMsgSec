@@ -31,13 +31,15 @@ IPMsgSec separates three questions that must not be conflated:
 
 The parser is intentionally permissive only at the envelope boundary. It validates the five header delimiters, decimal fields, protocol version, packet-size bound, and required identity-field presence. It preserves the complete 32-bit command word, the low-byte command ID, the upper option bits, and the borrowed additional-data bytes. It does not decide whether a command or option is supported.
 
-The semantic classifier is deliberately fail-closed:
+The semantic classifier is deliberately fail-closed for operation semantics,
+while capability advertisements are handled independently:
 
 - A known command with only implemented options may become a typed protocol event.
-- A known command carrying any option bits not implemented for that command returns `ProtocolError::UnsupportedOptions { command_id, flags }`. This includes both recognized-but-unimplemented options and unknown future bits. The original command word and flags remain available in the parsed `Packet`; the classifier does not silently discard or reinterpret them.
+- A known command carrying operation option bits not implemented for that command returns `ProtocolError::UnsupportedOptions { command_id, flags }`. This includes message or command semantics that IPMsgSec cannot safely perform.
+- Discovery capability advertisements are classified bit-by-bit. Known but unimplemented capabilities and unknown future capability bits are retained on the peer event and do not prevent peer discovery. They never enable an outgoing feature unless that feature is implemented separately.
 - An unknown command remains `CommandKind::Unsupported` and returns `ProtocolError::UnsupportedCommand`. It is never mapped to a nearby supported command.
 - A malformed envelope returns a parse error, not an unsupported-feature result.
-- Unsupported or malformed packets must not cause a peer/message state transition.
+- Unsupported operation requests and malformed packets must not cause a peer/message state transition. A valid discovery envelope may update peer state while retaining inert capability advertisements.
 
 Opaque command-specific data is handled separately from the common envelope. BR-family discovery additional data is parsed by a separate bounded command-specific parser for the legacy nickname/group fields and the documented UTF-8 metadata extension. Message additional data is accepted only for the implemented plain-text form; NUL-separated attachment/extended-message data is rejected as an unsupported message extension. No file, crypto, path, or executable semantics are inferred from opaque bytes.
 
@@ -64,7 +66,7 @@ This is a compatibility/security trade-off: unknown data is not mislabeled as ma
 | IPMSG_GETABSENCEINFO | 0x00000050 (80) | Request the current absence notice text |
 | IPMSG_SENDABSENCEINFO | 0x00000051 (81) | Return the current absence notice text |
 
-These command values are confirmed in upstream src/ipmsg.h. The implementation accepts `IPMSG_CAPUTF8OPT` on BR_ENTRY, ANSENTRY, and BR_ABSENCE discovery packets, and accepts `IPMSG_ABSENCEOPT` on those same presence-announcement commands. `IPMSG_UTF8OPT` remains limited to SENDMSG. Other SENDMSG flags, including SENDCHECK, remain unsupported. BR_EXIT does not carry the UTF-8 capability flag. Unsupported option combinations must never be reinterpreted as another command.
+These command values are confirmed in upstream src/ipmsg.h. Discovery packets retain recognized and unknown capability bits without using them as feature support; currently only `IPMSG_CAPUTF8OPT` affects outgoing text encoding. `IPMSG_ABSENCEOPT` remains a presence-state flag. `IPMSG_UTF8OPT` remains limited to SENDMSG. Other SENDMSG operation flags, including SENDCHECK, remain unsupported. BR_EXIT does not carry discovery capability advertisements. Unsupported operation combinations must never be reinterpreted as another command.
 
 ## Discovery flow
 
@@ -92,9 +94,9 @@ The CLI chooses the message encoding per destination:
 - Malformed UTF-8 or CP932 is reported as a decoding error; the CLI displays the raw bytes as hexadecimal rather than silently inserting replacement characters.
 - A message is sent only after the explicit destination has been observed in a discovery packet, so the sender has a capability advertisement. Unknown capability is not treated as UTF-8 support.
 
-The upstream protocol draft specifies that `IPMSG_CAPUTF8OPT` is advertised on BR_ENTRY, ANSENTRY, and BR_ABSENCE. All three commands are now classified. BR_ABSENCE is represented as a peer-presence update; `IPMSG_ABSENCEOPT` indicates absence mode, and a BR_ABSENCE packet without that flag represents a return to presence. BR-family packets must not set `IPMSG_UTF8OPT`; instead, the implementation parses the documented UTF-8 metadata extension after the legacy nickname/group area. The bounded parser recognizes `UN:`, `HN:`, `NN:`, and `GN:` lines, validates their UTF-8, rejects duplicate known keys and malformed/truncated lines, and gives these values precedence over the legacy header/additional-data fields. UTF-8 validation and marker scanning are implemented directly over bounded byte slices so the parser remains compatible with Verus' supported library surface. The parsed nickname/group are exposed as borrowed values on `ProtocolEvent::PeerJoined`. The peer-table persists canonical username/hostname, UTF-8 capability, and absence status. Nickname and group are exposed on the protocol event but are not yet retained in the peer-table or rendered by the UI.
+The upstream protocol draft specifies that `IPMSG_CAPUTF8OPT` is advertised on BR_ENTRY, ANSENTRY, and BR_ABSENCE. All three commands are now classified. BR_ABSENCE is represented as a peer-presence update; `IPMSG_ABSENCEOPT` indicates absence mode, and a BR_ABSENCE packet without that flag represents a return to presence. BR-family packets must not set `IPMSG_UTF8OPT`; instead, the implementation parses the documented UTF-8 metadata extension after the legacy nickname/group area. The bounded parser recognizes `UN:`, `HN:`, `NN:`, and `GN:` lines, validates their UTF-8, rejects duplicate known keys and malformed/truncated lines, and gives these values precedence over the legacy header/additional-data fields. UTF-8 validation and marker scanning are implemented directly over bounded byte slices so the parser remains compatible with Verus' supported library surface. The parsed nickname/group are exposed as borrowed values on `ProtocolEvent::PeerJoined`. The peer-table persists canonical username/hostname, UTF-8 capability, bounded recognized advertised capability bits, bounded unknown capability bits, and absence status. Only UTF-8 is currently used for outgoing behavior. Nickname and group are exposed on the protocol event but are not yet retained in the peer-table or rendered by the UI.
 
-The first UTF-8 increment does not request `IPMSG_SENDCHECKOPT`, send `IPMSG_RECVMSG` acknowledgements, implement retries, or interpret NUL-separated attachment extensions. The protocol-core models capability and message-encoding decisions; the encoding_rs conversion, UDP adapter, and CLI remain unverified boundaries.
+The current message classifier accepts `IPMSG_SENDCHECKOPT` and `IPMSG_SECRETOPT` as explicit message metadata and exposes both on the protocol/application event. `IPMSG_SENDCHECKOPT` now produces a bounded `IPMSG_RECVMSG` response containing the original packet number. Sealed-message open/delete notifications, retries, and NUL-separated attachment extensions remain separate follow-up work. The protocol-core models capability and message-encoding decisions; the encoding_rs conversion, UDP adapter, and CLI remain unverified boundaries.
 
 Absence-information requests are bounded, option-free commands. The application
 responds to `IPMSG_GETABSENCEINFO` with `IPMSG_SENDABSENCEINFO`; while local

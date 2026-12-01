@@ -28,5 +28,6 @@ Accepted ADRs should generally not be edited to rewrite history. Add a new ADR t
 | [0011](0011-desktop-application-session-integration.md) | Integrate the desktop client through the shared application worker | Accepted |
 | [0012](0012-protocol-compatibility-policy.md) | Separate wire parsing, semantic support, and security policy | Accepted |
 | [0013](0013-move-beyond-mvp-toward-ip-messenger-compatibility.md) | Move beyond the MVP toward IP Messenger compatibility | Accepted |
+| [0014](0014-capability-advertisement-compatibility-policy.md) | Preserve capability advertisements for compatibility | Accepted |
 
 When a decision changes, add a new numbered ADR and update this index.

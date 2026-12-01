@@ -24,11 +24,19 @@ pub const IPMSG_ABSENCEOPT: u32 = 0x0000_0100;
 
 /// IPMSG_UTF8OPT: marks a message body encoded as UTF-8.
 pub const IPMSG_UTF8OPT: u32 = 0x0080_0000;
+/// Request an IPMSG_RECVMSG receipt for a SENDMSG packet.
+pub const IPMSG_SENDCHECKOPT: u32 = 0x0000_0100;
+/// Mark a message as sealed; opening/deletion notifications are not yet sent.
+pub const IPMSG_SECRETOPT: u32 = 0x0000_0200;
 pub const IPMSG_GETABSENCEINFO: u8 = 0x50;
 pub const IPMSG_SENDABSENCEINFO: u8 = 0x51;
 
 /// IPMSG_FILEATTACHOPT: the SENDMSG additional data contains attachments.
 pub const IPMSG_FILEATTACHOPT: u32 = 0x0020_0000;
+
+/// Capability bits defined for discovery advertisements. These are retained
+/// even when the corresponding feature is not implemented by IPMsgSec.
+pub const DISCOVERY_KNOWN_CAPABILITY_FLAGS: u32 = IPMSG_CAPUTF8OPT;
 
 /// Text encoding selected by the wire-level UTF-8 option.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,15 +91,20 @@ pub enum ProtocolEvent<'a> {
         identity: PeerIdentity<'a>,
         kind: PeerJoinKind,
         supports_utf8: bool,
+        advertised_capabilities: u32,
+        unknown_capability_bits: u32,
         is_absent: bool,
         nickname: Option<&'a [u8]>,
         group: Option<&'a [u8]>,
     },
     PeerDeparted(PeerIdentity<'a>),
     MessageReceived {
+        packet_id: u64,
         sender: PeerIdentity<'a>,
         body: &'a [u8],
         encoding: MessageEncoding,
+        send_check_requested: bool,
+        sealed: bool,
     },
     FileOfferReceived {
         packet_id: u64,
@@ -199,7 +212,14 @@ pub fn classify_packet<'a>(
     }
 
     if let CommandKind::SendMessage = packet.command {
-        if packet.option_flags & !(IPMSG_UTF8OPT | IPMSG_FILEATTACHOPT) != 0 {
+        if packet.option_flags
+            & !(IPMSG_UTF8OPT
+                | IPMSG_CAPUTF8OPT
+                | IPMSG_FILEATTACHOPT
+                | IPMSG_SENDCHECKOPT
+                | IPMSG_SECRETOPT)
+            != 0
+        {
             return Err(ProtocolError::UnsupportedOptions {
                 command_id,
                 flags: packet.option_flags,
@@ -246,12 +266,6 @@ pub fn classify_packet<'a>(
 
     let supports_utf8 = match packet.command {
         CommandKind::BroadcastEntry | CommandKind::AnswerEntry | CommandKind::BroadcastAbsence => {
-            if packet.option_flags & !(IPMSG_CAPUTF8OPT | IPMSG_ABSENCEOPT) != 0 {
-                return Err(ProtocolError::UnsupportedOptions {
-                    command_id,
-                    flags: packet.option_flags,
-                });
-            }
             packet.option_flags & IPMSG_CAPUTF8OPT != 0
         }
         CommandKind::BroadcastExit => {
@@ -267,6 +281,16 @@ pub fn classify_packet<'a>(
     };
 
     let is_absent = packet.option_flags & IPMSG_ABSENCEOPT != 0;
+    let advertised_capabilities = match packet.command {
+        CommandKind::BroadcastEntry | CommandKind::AnswerEntry | CommandKind::BroadcastAbsence =>
+            packet.option_flags & DISCOVERY_KNOWN_CAPABILITY_FLAGS,
+        _ => 0,
+    };
+    let unknown_capability_bits = match packet.command {
+        CommandKind::BroadcastEntry | CommandKind::AnswerEntry | CommandKind::BroadcastAbsence =>
+            packet.option_flags & !(DISCOVERY_KNOWN_CAPABILITY_FLAGS | IPMSG_ABSENCEOPT),
+        _ => 0,
+    };
     let discovery_data = match packet.command {
         CommandKind::BroadcastEntry | CommandKind::AnswerEntry | CommandKind::BroadcastAbsence =>
             Some(parse_discovery_data(packet.additional_data).map_err(|error| match error {
@@ -288,6 +312,8 @@ pub fn classify_packet<'a>(
                 identity,
                 kind: PeerJoinKind::BroadcastEntry,
                 supports_utf8,
+                advertised_capabilities,
+                unknown_capability_bits,
                 is_absent,
                 nickname,
                 group,
@@ -297,6 +323,8 @@ pub fn classify_packet<'a>(
                 identity,
                 kind: PeerJoinKind::AnswerEntry,
                 supports_utf8,
+                advertised_capabilities,
+                unknown_capability_bits,
                 is_absent,
                 nickname,
                 group,
@@ -306,6 +334,8 @@ pub fn classify_packet<'a>(
                 identity,
                 kind: PeerJoinKind::BroadcastAbsence,
                 supports_utf8,
+                advertised_capabilities,
+                unknown_capability_bits,
                 is_absent,
                 nickname,
                 group,
@@ -340,9 +370,12 @@ pub fn classify_packet<'a>(
                 }
             } else {
                 ProtocolEvent::MessageReceived {
+                    packet_id: packet.packet_number,
                     sender: identity,
                     body: packet.additional_data,
                     encoding,
+                    send_check_requested: packet.option_flags & IPMSG_SENDCHECKOPT != 0,
+                    sealed: packet.option_flags & IPMSG_SECRETOPT != 0,
                 }
             }
         }
@@ -430,6 +463,8 @@ mod tests {
                 },
                 kind: PeerJoinKind::BroadcastEntry,
                 supports_utf8: false,
+                advertised_capabilities: 0,
+                unknown_capability_bits: 0,
                 is_absent: false,
                 nickname: None,
                 group: None,
@@ -449,6 +484,8 @@ mod tests {
                 },
                 kind: PeerJoinKind::AnswerEntry,
                 supports_utf8: false,
+                advertised_capabilities: 0,
+                unknown_capability_bits: 0,
                 is_absent: false,
                 nickname: None,
                 group: None,
@@ -514,6 +551,7 @@ mod tests {
                 sender,
                 body: actual,
                 encoding,
+                ..
             } => {
                 assert_eq!(encoding, MessageEncoding::Cp932);
                 assert_eq!(sender.username(), b"alice");
@@ -528,13 +566,13 @@ mod tests {
     #[test]
     fn rejects_send_message_with_unimplemented_option_flags() {
         let mut parsed = packet(b"alice", b"workstation", CommandKind::SendMessage, b"hello");
-        parsed.command_word = 0x0100_0020;
-        parsed.option_flags = 0x0100_0000;
+        parsed.command_word = 0x0400_0020;
+        parsed.option_flags = 0x0400_0000;
         assert_eq!(
             classify_packet(&parsed),
             Err(ProtocolError::UnsupportedOptions {
                 command_id: 32,
-                flags: 0x0100_0000,
+                flags: 0x0400_0000,
             })
         );
     }
@@ -745,25 +783,54 @@ mod tests {
     }
 
     #[test]
-    fn preserves_unknown_discovery_flags_at_parse_layer_but_does_not_apply_them() {
+    fn accepts_utf8_capability_send_check_and_sealed_message_flags() {
+        let mut parsed = packet(b"alice", b"pc", CommandKind::SendMessage, b"hello");
+        parsed.command_word =
+            IPMSG_CAPUTF8OPT | IPMSG_UTF8OPT | IPMSG_SENDCHECKOPT | IPMSG_SECRETOPT | 32;
+        parsed.option_flags =
+            IPMSG_CAPUTF8OPT | IPMSG_UTF8OPT | IPMSG_SENDCHECKOPT | IPMSG_SECRETOPT;
+        assert!(matches!(
+            classify_packet(&parsed),
+            Ok(ProtocolEvent::MessageReceived {
+                packet_id: 7,
+                send_check_requested: true,
+                sealed: true,
+                encoding: MessageEncoding::Utf8,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn preserves_known_and_unknown_discovery_flags_without_rejecting_peer() {
         let mut parsed = packet(
             b"alice",
             b"workstation",
             CommandKind::BroadcastEntry,
             b"opaque-extension",
         );
-        let unknown_and_unimplemented = 0x0200_0000;
-        parsed.command_word = 0x0200_0001;
-        parsed.option_flags = unknown_and_unimplemented;
+        let known_capability = IPMSG_CAPUTF8OPT;
+        let unknown_capability = 0x1200_0000;
+        parsed.command_word = known_capability | unknown_capability | 1;
+        parsed.option_flags = known_capability | unknown_capability;
 
-        assert_eq!(parsed.command_word, 0x0200_0001);
         assert_eq!(
-            classify_packet(&parsed),
-            Err(ProtocolError::UnsupportedOptions {
-                command_id: 1,
-                flags: unknown_and_unimplemented,
-            })
+            parsed.command_word,
+            known_capability | unknown_capability | 1
         );
+        match classify_packet(&parsed).unwrap() {
+            ProtocolEvent::PeerJoined {
+                advertised_capabilities,
+                unknown_capability_bits,
+                supports_utf8,
+                ..
+            } => {
+                assert_eq!(advertised_capabilities, known_capability);
+                assert_eq!(unknown_capability_bits, unknown_capability);
+                assert!(supports_utf8);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
     }
 
     #[test]
@@ -798,6 +865,8 @@ mod tests {
                 identity,
                 kind,
                 supports_utf8,
+                advertised_capabilities: _,
+                unknown_capability_bits: _,
                 is_absent,
                 nickname,
                 group,

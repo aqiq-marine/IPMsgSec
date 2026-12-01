@@ -45,6 +45,8 @@ pub struct PeerInfo {
     pub identity: PeerIdentityDto,
     pub first_seen_at: u64,
     pub supports_utf8: bool,
+    pub advertised_capabilities: u32,
+    pub unknown_capability_bits: u32,
     pub is_absent: bool,
 }
 
@@ -57,6 +59,8 @@ impl PeerInfo {
             },
             first_seen_at: peer.first_seen_at(),
             supports_utf8: peer.supports_utf8(),
+            advertised_capabilities: peer.advertised_capabilities(),
+            unknown_capability_bits: peer.unknown_capability_bits(),
             is_absent: peer.is_absent(),
         }
     }
@@ -142,9 +146,12 @@ pub enum AppEvent {
         change: PeerChange,
     },
     MessageReceived {
+        packet_id: u64,
         sender: PeerIdentityDto,
         body: Vec<u8>,
         encoding: TextEncoding,
+        send_check_requested: bool,
+        sealed: bool,
         decoded_text: Option<String>,
         decode_error: Option<TextDecodeFailure>,
     },
@@ -306,9 +313,12 @@ impl ApplicationSession {
 
         match event {
             ProtocolEvent::MessageReceived {
+                packet_id,
                 sender,
                 body,
                 encoding,
+                send_check_requested,
+                sealed,
             } => {
                 let decoded = decode_text_body(body, encoding);
                 let (decoded_text, decode_error) = match decoded {
@@ -317,13 +327,23 @@ impl ApplicationSession {
                 };
                 Ok(SessionUpdate {
                     event: AppEvent::MessageReceived {
+                        packet_id,
                         sender: PeerIdentityDto::from_borrowed(sender),
                         body: body.to_vec(),
                         encoding: encoding.into(),
+                        send_check_requested,
+                        sealed,
                         decoded_text,
                         decode_error,
                     },
-                    response_action: None,
+                    response_action: if send_check_requested {
+                        Some(ProtocolAction::SendReceiveCheck {
+                            target: received.reply_target(),
+                            packet_id,
+                        })
+                    } else {
+                        None
+                    },
                     peers_changed: false,
                 })
             }
@@ -357,9 +377,12 @@ impl ApplicationSession {
             }),
             ProtocolEvent::AbsenceInfoReceived { sender, body } => Ok(SessionUpdate {
                 event: AppEvent::MessageReceived {
+                    packet_id: 0,
                     sender: PeerIdentityDto::from_borrowed(sender),
                     body: body.to_vec(),
                     encoding: TextEncoding::Utf8,
+                    send_check_requested: false,
+                    sealed: false,
                     decoded_text: String::from_utf8(body.to_vec()).ok(),
                     decode_error: None,
                 },
