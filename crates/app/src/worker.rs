@@ -403,8 +403,17 @@ fn send_file_offer(
     context: FileOfferContext<'_>,
     request: FileOfferRequest,
 ) -> Result<(), ServiceError> {
-    let FileOfferContext { config, packet_numbers, peers, offers } = context;
-    let FileOfferRequest { target, path, message } = request;
+    let FileOfferContext {
+        config,
+        packet_numbers,
+        peers,
+        offers,
+    } = context;
+    let FileOfferRequest {
+        target,
+        path,
+        message,
+    } = request;
     if offers.len() >= MAX_FILE_OFFERS {
         return Err(ServiceError::OperationFailed);
     }
@@ -809,7 +818,11 @@ fn run_worker(
                             peers: &peers,
                             offers: &mut offers,
                         },
-                        FileOfferRequest { target, path, message },
+                        FileOfferRequest {
+                            target,
+                            path,
+                            message,
+                        },
                     );
                     let _ = reply.send(result);
                 }
