@@ -385,16 +385,26 @@ struct IncomingOffer {
     size: u64,
 }
 
-fn send_file_offer(
-    transport: &UdpTransport,
-    config: &ApplicationConfig,
-    packet_numbers: &mut PacketNumbers,
-    peers: &HashMap<SocketAddr, PeerInfo>,
-    offers: &mut HashMap<(SocketAddr, u64, u64), FileOffer>,
+struct FileOfferRequest {
     target: SocketAddr,
     path: PathBuf,
     message: String,
+}
+
+struct FileOfferContext<'a> {
+    config: &'a ApplicationConfig,
+    packet_numbers: &'a mut PacketNumbers,
+    peers: &'a HashMap<SocketAddr, PeerInfo>,
+    offers: &'a mut HashMap<(SocketAddr, u64, u64), FileOffer>,
+}
+
+fn send_file_offer(
+    transport: &UdpTransport,
+    context: FileOfferContext<'_>,
+    request: FileOfferRequest,
 ) -> Result<(), ServiceError> {
+    let FileOfferContext { config, packet_numbers, peers, offers } = context;
+    let FileOfferRequest { target, path, message } = request;
     if offers.len() >= MAX_FILE_OFFERS {
         return Err(ServiceError::OperationFailed);
     }
@@ -630,16 +640,26 @@ fn send_entry(
     }
 }
 
+struct LocalIdentity<'a> {
+    username: &'a [u8],
+    hostname: &'a [u8],
+}
+
+struct EventSink<'a> {
+    events: &'a SyncSender<SessionEvent>,
+    dropped: &'a mut u64,
+}
+
 fn send_presence(
     transport: &UdpTransport,
     targets: &[SocketAddr],
-    username: &[u8],
-    hostname: &[u8],
+    identity: LocalIdentity<'_>,
     is_absent: bool,
     packet_numbers: &mut PacketNumbers,
-    events: &SyncSender<SessionEvent>,
-    dropped: &mut u64,
+    sink: EventSink<'_>,
 ) -> Result<(), ServiceError> {
+    let LocalIdentity { username, hostname } = identity;
+    let EventSink { events, dropped } = sink;
     let packet_number = packet_numbers.take()?;
     let packet = encode_broadcast_absence(packet_number, username, hostname, is_absent, &[])
         .map_err(|_| ServiceError::OperationFailed)?;
@@ -720,12 +740,16 @@ fn run_worker(
                     let result = send_presence(
                         &transport,
                         &config.announce_to,
-                        &config.username,
-                        &config.hostname,
+                        LocalIdentity {
+                            username: &config.username,
+                            hostname: &config.hostname,
+                        },
                         requested,
                         &mut packet_numbers,
-                        &events,
-                        &mut dropped_events,
+                        EventSink {
+                            events: &events,
+                            dropped: &mut dropped_events,
+                        },
                     );
                     if result.is_ok() {
                         is_absent = requested;
@@ -779,13 +803,13 @@ fn run_worker(
                 }) => {
                     let result = send_file_offer(
                         &transport,
-                        &config,
-                        &mut packet_numbers,
-                        &peers,
-                        &mut offers,
-                        target,
-                        path,
-                        message,
+                        FileOfferContext {
+                            config: &config,
+                            packet_numbers: &mut packet_numbers,
+                            peers: &peers,
+                            offers: &mut offers,
+                        },
+                        FileOfferRequest { target, path, message },
                     );
                     let _ = reply.send(result);
                 }
