@@ -5,7 +5,7 @@
 //! beyond the command identifier already classified by the parser.
 
 use crate::attachment::{Attachment, AttachmentParseError, parse_attachment_offer};
-use crate::discovery_metadata::{DiscoveryDataError, parse_discovery_data};
+use crate::discovery_metadata::parse_discovery_data_tolerant;
 use crate::file_request::{FileDataRequest, FileRequestParseError, parse_file_data_request};
 use crate::parser::{CommandKind, Packet};
 use crate::state::MAX_IDENTITY_BYTES;
@@ -293,11 +293,7 @@ pub fn classify_packet<'a>(
     };
     let discovery_data = match packet.command {
         CommandKind::BroadcastEntry | CommandKind::AnswerEntry | CommandKind::BroadcastAbsence =>
-            Some(parse_discovery_data(packet.additional_data).map_err(|error| match error {
-                DiscoveryDataError::MalformedExtension
-                | DiscoveryDataError::InvalidUtf8
-                | DiscoveryDataError::DuplicateField => ProtocolError::InvalidDiscoveryExtension,
-            })?),
+            Some(parse_discovery_data_tolerant(packet.additional_data)),
         _ => None,
     };
     let username = match discovery_data { Some(data) => data.username.unwrap_or(packet.username), None => packet.username };
@@ -909,9 +905,28 @@ mod tests {
         );
         parsed.command_word = 0x0000_0104;
         parsed.option_flags = IPMSG_ABSENCEOPT;
-        assert_eq!(
+        assert!(matches!(
             classify_packet(&parsed),
-            Err(ProtocolError::InvalidDiscoveryExtension)
+            Ok(ProtocolEvent::PeerJoined { .. })
+        ));
+    }
+
+    #[test]
+    fn discovery_falls_back_to_legacy_identity_when_extension_is_malformed() {
+        let mut parsed = packet(
+            b"legacy-user",
+            b"legacy-host",
+            CommandKind::BroadcastEntry,
+            b"legacy-nick\0legacy-group\0\nUN:\xff\nHN:legacy-host",
         );
+        parsed.command_word = IPMSG_CAPUTF8OPT | 1;
+        parsed.option_flags = IPMSG_CAPUTF8OPT;
+        match classify_packet(&parsed).unwrap() {
+            ProtocolEvent::PeerJoined { identity, .. } => {
+                assert_eq!(identity.username(), b"legacy-user");
+                assert_eq!(identity.hostname(), b"legacy-host");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
     }
 }

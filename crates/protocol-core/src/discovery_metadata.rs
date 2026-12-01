@@ -27,6 +27,91 @@ pub enum DiscoveryDataError {
     DuplicateField,
 }
 
+/// Parse optional discovery metadata without making the whole announcement
+/// dependent on extension correctness. Invalid or unknown individual fields
+/// are ignored and legacy fields remain available as fallbacks.
+pub fn parse_discovery_data_tolerant(data: &[u8]) -> DiscoveryData<'_> {
+    let mut nul = 0;
+    while nul < data.len() && data[nul] != 0
+        invariant nul <= data.len(),
+        decreases data.len() - nul,
+    {
+        nul += 1;
+    }
+
+    let (legacy_nickname, legacy_group, metadata) = if nul == data.len() {
+        (if data.is_empty() { None } else { Some(data) }, None, None)
+    } else {
+        let tail = &data[nul + 1..];
+        let mut marker = 0;
+        while marker < tail.len()
+            && tail.len() - marker >= 2
+            && !(tail[marker] == 0 && tail[marker + 1] == b'\n')
+            invariant marker <= tail.len(),
+            decreases tail.len() - marker,
+        {
+            marker += 1;
+        }
+        if tail.len() - marker >= 2 {
+            (Some(&data[..nul]), Some(&tail[..marker]), Some(&tail[marker + 2..]))
+        } else {
+            (Some(&data[..nul]), Some(tail), None)
+        }
+    };
+
+    let mut username = None;
+    let mut hostname = None;
+    let mut nickname = None;
+    let mut group = None;
+
+    if let Some(extension) = metadata {
+        let mut rest = extension;
+        while !rest.is_empty()
+            decreases rest.len(),
+        {
+            let mut newline = 0;
+            while newline < rest.len() && rest[newline] != b'\n'
+                invariant newline <= rest.len(),
+                decreases rest.len() - newline,
+            {
+                newline += 1;
+            }
+            let mut line = &rest[..newline];
+            rest = if newline < rest.len() {
+                &rest[newline + 1..]
+            } else {
+                &rest[rest.len()..]
+            };
+            if line.last() == Some(&b'\r') {
+                line = &line[..line.len() - 1];
+            }
+            if line.is_empty() || line.len() < 3 || !is_valid_utf8(line) {
+                continue;
+            }
+            if line[0] == b'U' && line[1] == b'N' && line[2] == b':' {
+                if username.is_none() { username = Some(&line[3..]); }
+            } else if line[0] == b'H' && line[1] == b'N' && line[2] == b':' {
+                if hostname.is_none() { hostname = Some(&line[3..]); }
+            } else if line[0] == b'N' && line[1] == b'N' && line[2] == b':' {
+                if nickname.is_none() { nickname = Some(&line[3..]); }
+            } else if line[0] == b'G' && line[1] == b'N' && line[2] == b':'
+                && group.is_none()
+            {
+                group = Some(&line[3..]);
+            }
+        }
+    }
+
+    DiscoveryData {
+        legacy_nickname,
+        legacy_group,
+        username,
+        hostname,
+        nickname,
+        group,
+    }
+}
+
 
 /// Validate UTF-8 directly over bytes so this parser remains inside Verus'
 /// supported primitive model. This checks overlong encodings, surrogates,
@@ -236,5 +321,30 @@ mod tests {
             parse_discovery_data(b"n\0g\0\nUN:\xff\n"),
             Err(DiscoveryDataError::InvalidUtf8)
         );
+    }
+
+    #[test]
+    fn tolerant_parser_keeps_legacy_fields_for_malformed_extension() {
+        let parsed = parse_discovery_data_tolerant(b"legacy\0group\0\nUN:\xff\nHN:host");
+        assert_eq!(parsed.legacy_nickname, Some(b"legacy".as_slice()));
+        assert_eq!(parsed.legacy_group, Some(b"group".as_slice()));
+        assert_eq!(parsed.username, None);
+        assert_eq!(parsed.hostname, Some(b"host".as_slice()));
+    }
+
+    #[test]
+    fn tolerant_parser_accepts_crlf_and_missing_final_newline() {
+        let parsed = parse_discovery_data_tolerant(b"legacy\0\0\nUN:alice\r\nHN:workstation");
+        assert_eq!(parsed.username, Some(b"alice".as_slice()));
+        assert_eq!(parsed.hostname, Some(b"workstation".as_slice()));
+    }
+
+    #[test]
+    fn tolerant_parser_ignores_unknown_and_duplicate_fields() {
+        let parsed = parse_discovery_data_tolerant(
+            b"legacy\0group\0\nXX:future\nUN:first\nUN:second\nGN:new",
+        );
+        assert_eq!(parsed.username, Some(b"first".as_slice()));
+        assert_eq!(parsed.group, Some(b"new".as_slice()));
     }
 }
