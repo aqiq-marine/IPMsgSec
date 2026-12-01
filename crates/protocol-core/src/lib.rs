@@ -52,8 +52,9 @@ pub mod protocol;
 pub mod state;
 
 pub use attachment::{
-    Attachment, AttachmentOffer, AttachmentParseError, IPMSG_FILE_REGULAR, MAX_ATTACHMENT_COUNT,
-    MAX_ATTACHMENT_FILENAME_BYTES, parse_attachment_offer,
+    Attachment, AttachmentList, AttachmentOffer, AttachmentParseError, IPMSG_FILE_LIST_SEPARATOR,
+    IPMSG_FILE_REGULAR, MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_FILENAME_BYTES,
+    parse_attachment_offer,
 };
 pub use discovery::{
     ActionList, DiscoveryError, DiscoveryTransition, MAX_ACTIONS, ProtocolAction, ProtocolState,

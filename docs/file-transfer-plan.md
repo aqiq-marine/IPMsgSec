@@ -5,8 +5,8 @@ Messenger compatibility while preserving the verified-core boundary.
 
 ## Initial vertical slice (implemented)
 
-The first implementation slice supports bounded parsing of one regular-file
-attachment offer. It does not open files, access the filesystem, create TCP
+The first implementation slice supports bounded parsing of regular-file
+attachment offers. It does not open files, access the filesystem, create TCP
 sockets, or automatically download anything.
 
 Wire inputs follow the upstream format:
@@ -15,14 +15,15 @@ Wire inputs follow the upstream format:
 message\0fileID:filename:size:mtime:fileattr[:extended-attributes]:\afileID...
 ```
 
-The first slice accepts one `IPMSG_FILE_REGULAR` entry, rejects directory and
-unknown extended attributes, bounds every field, and preserves the filename as
-wire bytes. Filename decoding and storage-path policy belong to the outer
+The parser accepts up to eight `IPMSG_FILE_REGULAR` entries separated by the
+upstream BEL (`0x07`) file-list separator, rejects directory and unknown
+extended attributes, bounds every field, and preserves filenames as wire
+bytes. Filename decoding and storage-path policy belong to the outer
 application layer. The parser is implemented in
 `crates/protocol-core/src/attachment.rs`, and valid offers are now classified
 as a typed protocol/application event. The CLI only displays the offer; it does
 not download or save it yet. The application worker now has a bounded
-single-file offer API and TCP serving path; receiver-side approval and storage
+per-file offer state and a TCP serving path; receiver-side approval and storage
 are now available through `ApplicationHandle::accept_file`. Accepted files are
 downloaded into a same-directory temporary file, checked against the declared
 size, and renamed into place without overwriting an existing destination.
@@ -47,8 +48,9 @@ validation entry point is `classify_file_data_request`; it requires the TCP
 adapter to provide exactly one bounded packet and deliberately does not guess
 whether EOF, newline, or another mechanism frames the stream.
 
-Directory transfer, multiple-file offers, encrypted transfer, and resume are
-separate milestones.
+Directory transfer, encrypted transfer, resume, and sending multiple files
+from the application API are separate milestones. Receiving offers exposes all
+bounded entries; each entry is independently keyed for later TCP acceptance.
 
 ## Security limits
 

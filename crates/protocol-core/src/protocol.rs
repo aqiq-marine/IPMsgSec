@@ -4,7 +4,7 @@
 //! not perform I/O, mutate peer state, decode text, or interpret command data
 //! beyond the command identifier already classified by the parser.
 
-use crate::attachment::{Attachment, AttachmentParseError, parse_attachment_offer};
+use crate::attachment::{AttachmentList, AttachmentParseError, parse_attachment_offer};
 use crate::discovery_metadata::parse_discovery_data_tolerant;
 use crate::file_request::{FileDataRequest, FileRequestParseError, parse_file_data_request};
 use crate::parser::{CommandKind, Packet};
@@ -89,6 +89,9 @@ impl<'a> PeerIdentity<'a> {
 }
 
 /// A semantic event represented by a supported packet.
+// The attachment list is a fixed-capacity array by design: keeping this event
+// Copy and allocation-free is more important here than minimizing enum size.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProtocolEvent<'a> {
     PeerJoined {
@@ -121,7 +124,7 @@ pub enum ProtocolEvent<'a> {
         sender: PeerIdentity<'a>,
         message: &'a [u8],
         encoding: MessageEncoding,
-        attachment: Attachment<'a>,
+        attachments: AttachmentList<'a>,
     },
     AbsenceInfoRequested { requester: PeerIdentity<'a> },
     AbsenceInfoReceived { sender: PeerIdentity<'a>, body: &'a [u8] },
@@ -431,7 +434,7 @@ pub fn classify_packet<'a>(
                     sender: identity,
                     message: offer.message,
                     encoding,
-                    attachment: offer.attachment,
+                    attachments: offer.attachments,
                 }
             } else {
                 ProtocolEvent::MessageReceived {
@@ -712,13 +715,14 @@ mod tests {
             classify_packet(&parsed),
             Ok(ProtocolEvent::FileOfferReceived {
                 message,
-                attachment,
+                attachments,
                 encoding: MessageEncoding::Cp932,
                 ..
             }) if message == b"see file"
-                && attachment.file_id == 2
-                && attachment.filename == b"report::2026.txt"
-                && attachment.size == 0x10
+                && attachments.count() == 1
+                && attachments.get(0).unwrap().file_id == 2
+                && attachments.get(0).unwrap().filename == b"report::2026.txt"
+                && attachments.get(0).unwrap().size == 0x10
         ));
     }
 
@@ -736,11 +740,12 @@ mod tests {
             classify_packet(&parsed),
             Ok(ProtocolEvent::FileOfferReceived {
                 message,
-                attachment,
+                attachments,
                 ..
             }) if message.is_empty()
-                && attachment.filename == b"report.txt"
-                && attachment.size == 0x10
+                && attachments.count() == 1
+                && attachments.get(0).unwrap().filename == b"report.txt"
+                && attachments.get(0).unwrap().size == 0x10
         ));
     }
 

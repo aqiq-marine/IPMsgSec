@@ -1024,21 +1024,21 @@ fn run_worker(
                             | AppEvent::FileOfferReceived { .. } => {
                                 if let AppEvent::FileOfferReceived {
                                     packet_id,
-                                    file_id,
-                                    filename,
-                                    size,
+                                    attachments,
                                     ..
                                 } = &update.event
                                 {
-                                    incoming_offers.insert(
-                                        (source, *packet_id, *file_id),
-                                        IncomingOffer {
-                                            packet_id: *packet_id,
-                                            file_id: *file_id,
-                                            filename: filename.clone(),
-                                            size: *size,
-                                        },
-                                    );
+                                    for attachment in attachments {
+                                        incoming_offers.insert(
+                                            (source, *packet_id, attachment.file_id),
+                                            IncomingOffer {
+                                                packet_id: *packet_id,
+                                                file_id: attachment.file_id,
+                                                filename: attachment.filename.clone(),
+                                                size: attachment.size,
+                                            },
+                                        );
+                                    }
                                 }
                             }
                         }

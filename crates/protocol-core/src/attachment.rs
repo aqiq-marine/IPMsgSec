@@ -1,4 +1,4 @@
-//! Bounded parsing of the first IP Messenger file-attachment offer subset.
+//! Bounded parsing of IP Messenger file-attachment offers.
 //!
 //! This module only parses borrowed wire bytes. It does not access files,
 //! decode paths, allocate from packet data, or perform I/O.
@@ -8,8 +8,10 @@ use vstd::prelude::*;
 verus! {
 
 pub const MAX_ATTACHMENT_FILENAME_BYTES: usize = 255;
-pub const MAX_ATTACHMENT_COUNT: usize = 1;
+pub const MAX_ATTACHMENT_COUNT: usize = 8;
 pub const IPMSG_FILE_REGULAR: u32 = 0x0000_0001;
+/// IP Messenger's file-list record separator (`FILELIST_SEPARATOR`).
+pub const IPMSG_FILE_LIST_SEPARATOR: u8 = 0x07;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Attachment<'a> {
@@ -22,9 +24,29 @@ pub struct Attachment<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AttachmentList<'a> {
+    entries: [Option<Attachment<'a>>; MAX_ATTACHMENT_COUNT],
+    count: usize,
+}
+
+impl<'a> AttachmentList<'a> {
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    pub fn get(&self, index: usize) -> Option<Attachment<'a>> {
+        if index < self.count {
+            self.entries[index]
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AttachmentOffer<'a> {
     pub message: &'a [u8],
-    pub attachment: Attachment<'a>,
+    pub attachments: AttachmentList<'a>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,6 +86,50 @@ fn parse_hex(bytes: &[u8]) -> Result<u64, AttachmentParseError> {
         index += 1;
     }
     Ok(value)
+}
+
+fn parse_attachment_record<'a>(
+    metadata: &'a [u8],
+) -> Result<Attachment<'a>, AttachmentParseError> {
+    let mut cursor = 0usize;
+    let file_id = parse_hex(next_field(metadata, &mut cursor, false)?)?;
+    let filename = next_field(metadata, &mut cursor, true)?;
+    if filename.len() > MAX_ATTACHMENT_FILENAME_BYTES {
+        return Err(AttachmentParseError::FilenameTooLong);
+    }
+    let mut escape_index = 0usize;
+    while escape_index < filename.len()
+        invariant escape_index <= filename.len(),
+        decreases filename.len() - escape_index,
+    {
+        if filename[escape_index] == b':' {
+            if escape_index + 1 >= filename.len() || filename[escape_index + 1] != b':' {
+                return Err(AttachmentParseError::InvalidFilenameEscape);
+            }
+            escape_index += 2;
+        } else {
+            escape_index += 1;
+        }
+    }
+    let size = parse_hex(next_field(metadata, &mut cursor, false)?)?;
+    let modified_time = parse_hex(next_field(metadata, &mut cursor, false)?)?;
+    let attributes = parse_hex(next_field(metadata, &mut cursor, false)?)?;
+    if attributes > u32::MAX as u64 {
+        return Err(AttachmentParseError::NumericOverflow);
+    }
+    if attributes as u32 & 0xff != IPMSG_FILE_REGULAR {
+        return Err(AttachmentParseError::UnsupportedFileKind);
+    }
+    if cursor != metadata.len() {
+        return Err(AttachmentParseError::UnsupportedExtension);
+    }
+    Ok(Attachment {
+        file_id,
+        filename,
+        size,
+        modified_time,
+        attributes: attributes as u32,
+    })
 }
 
 fn next_field<'a>(bytes: &'a [u8], start: &mut usize, filename: bool)
@@ -117,66 +183,47 @@ pub fn parse_attachment_offer<'a>(
     let message = &bytes[..nul];
     let metadata_start = nul + 1;
     assert(metadata_start <= bytes.len());
-    let metadata_with_separator = &bytes[metadata_start..];
-    let metadata = if let Some(separator) = metadata_with_separator
-        .iter()
-        .position(|byte| *byte == b'\x07')
+    let metadata = &bytes[metadata_start..];
+    let mut entries = [None; MAX_ATTACHMENT_COUNT];
+    let mut count = 0usize;
+    let mut start = 0usize;
+    while start < metadata.len()
+        invariant
+            start <= metadata.len(),
+            count <= MAX_ATTACHMENT_COUNT,
+        decreases metadata.len() - start,
     {
-        if separator + 1 != metadata_with_separator.len() {
+        let mut end = start;
+        while end < metadata.len()
+            invariant
+                start <= end,
+                end <= metadata.len(),
+            decreases metadata.len() - end,
+        {
+            if metadata[end] == IPMSG_FILE_LIST_SEPARATOR {
+                break;
+            }
+            end += 1;
+        }
+        if end == start {
+            return Err(AttachmentParseError::EmptyField);
+        }
+        if count == MAX_ATTACHMENT_COUNT {
             return Err(AttachmentParseError::MultipleAttachments);
         }
-        &metadata_with_separator[..separator]
-    } else {
-        metadata_with_separator
-    };
-    if metadata.is_empty() {
-        return Err(AttachmentParseError::MissingField);
-    }
-    if metadata.contains(&b'\x07') {
-        return Err(AttachmentParseError::MultipleAttachments);
-    }
-
-    let mut cursor = 0usize;
-    let file_id = parse_hex(next_field(metadata, &mut cursor, false)?)?;
-    let filename = next_field(metadata, &mut cursor, true)?;
-    if filename.len() > MAX_ATTACHMENT_FILENAME_BYTES {
-        return Err(AttachmentParseError::FilenameTooLong);
-    }
-    let mut escape_index = 0usize;
-    while escape_index < filename.len()
-        invariant escape_index <= filename.len(),
-        decreases filename.len() - escape_index,
-    {
-        if filename[escape_index] == b':' {
-            if escape_index + 1 >= filename.len() || filename[escape_index + 1] != b':' {
-                return Err(AttachmentParseError::InvalidFilenameEscape);
-            }
-            escape_index += 2;
-        } else {
-            escape_index += 1;
+        entries[count] = Some(parse_attachment_record(&metadata[start..end])?);
+        count += 1;
+        if end == metadata.len() {
+            break;
         }
+        start = end + 1;
     }
-    let size = parse_hex(next_field(metadata, &mut cursor, false)?)?;
-    let modified_time = parse_hex(next_field(metadata, &mut cursor, false)?)?;
-    let attributes = parse_hex(next_field(metadata, &mut cursor, false)?)?;
-    if attributes > u32::MAX as u64 {
-        return Err(AttachmentParseError::NumericOverflow);
-    }
-    if attributes as u32 & 0xff != IPMSG_FILE_REGULAR {
-        return Err(AttachmentParseError::UnsupportedFileKind);
-    }
-    if cursor != metadata.len() {
-        return Err(AttachmentParseError::UnsupportedExtension);
+    if count == 0 {
+        return Err(AttachmentParseError::MissingField);
     }
     Ok(AttachmentOffer {
         message,
-        attachment: Attachment {
-            file_id,
-            filename,
-            size,
-            modified_time,
-            attributes: attributes as u32,
-        },
+        attachments: AttachmentList { entries, count },
     })
 }
 
@@ -190,29 +237,43 @@ mod tests {
     fn parses_one_regular_attachment() {
         let offer = parse_attachment_offer(b"hello\x002:report::2026.txt:10:5:1:").unwrap();
         assert_eq!(offer.message, b"hello");
-        assert_eq!(offer.attachment.file_id, 2);
-        assert_eq!(offer.attachment.filename, b"report::2026.txt");
-        assert_eq!(offer.attachment.size, 0x10);
-        assert_eq!(offer.attachment.modified_time, 5);
-        assert_eq!(offer.attachment.attributes, 1);
+        assert_eq!(offer.attachments.count(), 1);
+        let attachment = offer.attachments.get(0).unwrap();
+        assert_eq!(attachment.file_id, 2);
+        assert_eq!(attachment.filename, b"report::2026.txt");
+        assert_eq!(attachment.size, 0x10);
+        assert_eq!(attachment.modified_time, 5);
+        assert_eq!(attachment.attributes, 1);
     }
 
     #[test]
     fn accepts_an_attachment_without_a_message_body() {
         let offer = parse_attachment_offer(b"\x001:report.txt:10:5:1:\x07").unwrap();
         assert!(offer.message.is_empty());
-        assert_eq!(offer.attachment.filename, b"report.txt");
-        assert_eq!(offer.attachment.size, 0x10);
+        assert_eq!(offer.attachments.count(), 1);
+        assert_eq!(offer.attachments.get(0).unwrap().filename, b"report.txt");
+        assert_eq!(offer.attachments.get(0).unwrap().size, 0x10);
     }
 
     #[test]
-    fn rejects_missing_nul_and_multiple_files() {
+    fn parses_multiple_regular_attachments() {
+        let offer =
+            parse_attachment_offer(b"hello\x001:a.txt:10:5:1:\x072:b.txt:20:6:1:\x07").unwrap();
+        assert_eq!(offer.attachments.count(), 2);
+        assert_eq!(offer.attachments.get(0).unwrap().filename, b"a.txt");
+        assert_eq!(offer.attachments.get(1).unwrap().filename, b"b.txt");
+    }
+
+    #[test]
+    fn rejects_missing_nul_and_excessive_attachments() {
         assert_eq!(
             parse_attachment_offer(b"hello:1:a:1:1:1:"),
             Err(AttachmentParseError::MissingMessage)
         );
         assert_eq!(
-            parse_attachment_offer(b"hello\x001:a:1:1:1:\x072:b:1:1:1:\x07"),
+            parse_attachment_offer(
+                b"hello\x001:a:1:1:1:\x072:b:1:1:1:\x073:c:1:1:1:\x074:d:1:1:1:\x075:e:1:1:1:\x076:f:1:1:1:\x077:g:1:1:1:\x078:h:1:1:1:\x079:i:1:1:1:\x07",
+            ),
             Err(AttachmentParseError::MultipleAttachments)
         );
     }

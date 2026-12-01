@@ -262,16 +262,23 @@ fn run(config: Config) -> Result<(), String> {
                 }
                 AppEvent::FileOfferReceived {
                     sender,
-                    filename,
-                    size,
+                    attachments,
                     ..
-                } => println!(
-                    "File offer from {}@{} via {source}: {} bytes ({})",
-                    String::from_utf8_lossy(&sender.username),
-                    String::from_utf8_lossy(&sender.hostname),
-                    size,
-                    String::from_utf8_lossy(&filename)
-                ),
+                } => {
+                    println!(
+                        "File offer from {}@{} via {source}: {} attachment(s)",
+                        String::from_utf8_lossy(&sender.username),
+                        String::from_utf8_lossy(&sender.hostname),
+                        attachments.len()
+                    );
+                    for attachment in attachments {
+                        println!(
+                            "  {} bytes ({})",
+                            attachment.size,
+                            String::from_utf8_lossy(&attachment.filename)
+                        );
+                    }
+                }
                 AppEvent::PeerJoined { change, .. } => {
                     println!("Peer joined from {source} ({change:?})");
                     if let Some(index) = pending_send_to.iter().position(|target| *target == source)

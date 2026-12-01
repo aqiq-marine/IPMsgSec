@@ -165,16 +165,22 @@ pub enum AppEvent {
         packet_id: u64,
         sender: PeerIdentityDto,
         message: Vec<u8>,
-        file_id: u64,
-        filename: Vec<u8>,
-        size: u64,
-        modified_time: u64,
-        attributes: u32,
+        attachments: Vec<FileAttachmentDto>,
         encoding: TextEncoding,
     },
     AbsenceInfoRequested {
         requester: PeerIdentityDto,
     },
+}
+
+/// Owned metadata for one file in a bounded file offer.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FileAttachmentDto {
+    pub file_id: u64,
+    pub filename: Vec<u8>,
+    pub size: u64,
+    pub modified_time: u64,
+    pub attributes: u32,
 }
 
 /// Application-level form of the discovery origin.
@@ -379,17 +385,22 @@ impl ApplicationSession {
                 sender,
                 message,
                 encoding,
-                attachment,
+                attachments,
             } => Ok(SessionUpdate {
                 event: AppEvent::FileOfferReceived {
                     packet_id,
                     sender: PeerIdentityDto::from_borrowed(sender),
                     message: message.to_vec(),
-                    file_id: attachment.file_id,
-                    filename: attachment.filename.to_vec(),
-                    size: attachment.size,
-                    modified_time: attachment.modified_time,
-                    attributes: attachment.attributes,
+                    attachments: (0..attachments.count())
+                        .filter_map(|index| attachments.get(index))
+                        .map(|attachment| FileAttachmentDto {
+                            file_id: attachment.file_id,
+                            filename: attachment.filename.to_vec(),
+                            size: attachment.size,
+                            modified_time: attachment.modified_time,
+                            attributes: attachment.attributes,
+                        })
+                        .collect(),
                     encoding: encoding.into(),
                 },
                 response_action: None,
