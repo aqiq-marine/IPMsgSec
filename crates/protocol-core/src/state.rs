@@ -71,6 +71,15 @@ pub enum PeerEvent<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PeerAttributes {
+    observed_at: u64,
+    supports_utf8: bool,
+    advertised_capabilities: u32,
+    unknown_capability_bits: u32,
+    is_absent: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StateError {
     InvalidIdentity,
     TableFull,
@@ -302,11 +311,7 @@ fn append_peer(
     state: &PeerState,
     username: &[u8],
     hostname: &[u8],
-    observed_at: u64,
-    supports_utf8: bool,
-    advertised_capabilities: u32,
-    unknown_capability_bits: u32,
-    is_absent: bool,
+    attributes: PeerAttributes,
 ) -> (result: PeerState)
     requires
         peer_state_well_formed(state),
@@ -326,11 +331,11 @@ fn append_peer(
     next.peers.push(Peer {
         username: copied_username,
         hostname: copied_hostname,
-        first_seen_at: observed_at,
-        supports_utf8,
-        advertised_capabilities,
-        unknown_capability_bits,
-        is_absent,
+        first_seen_at: attributes.observed_at,
+        supports_utf8: attributes.supports_utf8,
+        advertised_capabilities: attributes.advertised_capabilities,
+        unknown_capability_bits: attributes.unknown_capability_bits,
+        is_absent: attributes.is_absent,
     });
 
     reveal(peer_state_well_formed);
@@ -534,11 +539,13 @@ pub fn apply_event(
                         state,
                         username,
                         hostname,
-                        observed_at,
-                        supports_utf8,
-                        advertised_capabilities,
-                        unknown_capability_bits,
-                        is_absent,
+                        PeerAttributes {
+                            observed_at,
+                            supports_utf8,
+                            advertised_capabilities,
+                            unknown_capability_bits,
+                            is_absent,
+                        },
                     );
                     Ok(TransitionResult {
                         state: next,
