@@ -29,12 +29,20 @@ pub struct AttachmentList<'a> {
     count: usize,
 }
 
+/// The number of initialized entries must fit within the fixed-size backing array.
+pub closed spec fn attachment_list_well_formed(list: &AttachmentList) -> bool {
+    list.count <= MAX_ATTACHMENT_COUNT
+}
+
 impl<'a> AttachmentList<'a> {
     pub fn count(&self) -> usize {
         self.count
     }
 
-    pub fn get(&self, index: usize) -> Option<Attachment<'a>> {
+    pub fn get(&self, index: usize) -> Option<Attachment<'a>>
+        requires
+            attachment_list_well_formed(self),
+    {
         if index < self.count {
             self.entries[index]
         } else {
@@ -165,7 +173,13 @@ fn next_field<'a>(bytes: &'a [u8], start: &mut usize, filename: bool)
 
 pub fn parse_attachment_offer<'a>(
     bytes: &'a [u8],
-) -> Result<AttachmentOffer<'a>, AttachmentParseError> {
+) -> (result: Result<AttachmentOffer<'a>, AttachmentParseError>)
+    ensures
+        match result {
+            Ok(offer) => attachment_list_well_formed(&offer.attachments),
+            Err(_) => true,
+        }
+{
     let mut nul = 0usize;
     while nul < bytes.len()
         invariant nul <= bytes.len(),
