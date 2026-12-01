@@ -70,9 +70,14 @@ fn next_field<'a>(bytes: &'a [u8], start: &mut usize, filename: bool)
     -> Result<&'a [u8], AttachmentParseError>
 {
     let field_start = *start;
-    let mut index = *start;
+    if field_start > bytes.len() {
+        return Err(AttachmentParseError::MissingField);
+    }
+    let mut index = field_start;
     while index < bytes.len()
-        invariant index <= bytes.len(),
+        invariant
+            field_start <= index,
+            index <= bytes.len(),
         decreases bytes.len() - index,
     {
         if bytes[index] == b':' {
@@ -95,15 +100,27 @@ fn next_field<'a>(bytes: &'a [u8], start: &mut usize, filename: bool)
 pub fn parse_attachment_offer<'a>(
     bytes: &'a [u8],
 ) -> Result<AttachmentOffer<'a>, AttachmentParseError> {
-    let nul = match bytes.iter().position(|byte| *byte == 0) {
-        Some(index) => index,
-        None => return Err(AttachmentParseError::MissingMessage),
-    };
+    let mut nul = 0usize;
+    while nul < bytes.len()
+        invariant nul <= bytes.len(),
+        decreases bytes.len() - nul,
+    {
+        if bytes[nul] == 0 {
+            break;
+        }
+        nul += 1;
+    }
+    if nul == bytes.len() {
+        return Err(AttachmentParseError::MissingMessage);
+    }
+    assert(nul < bytes.len());
     let message = &bytes[..nul];
     if message.is_empty() {
         return Err(AttachmentParseError::MissingMessage);
     }
-    let metadata = &bytes[nul + 1..];
+    let metadata_start = nul + 1;
+    assert(metadata_start <= bytes.len());
+    let metadata = &bytes[metadata_start..];
     if metadata.is_empty() {
         return Err(AttachmentParseError::MissingField);
     }
