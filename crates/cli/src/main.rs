@@ -240,6 +240,7 @@ fn run(config: Config) -> Result<(), String> {
                     encoding,
                     decoded_text,
                     decode_error,
+                    ..
                 } => display_message(
                     &sender,
                     source,
