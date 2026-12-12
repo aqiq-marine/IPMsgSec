@@ -256,10 +256,7 @@ pub fn apply_protocol_event<'a>(
 {
     match event {
         ProtocolEvent::PeerJoined { .. } | ProtocolEvent::PeerDeparted(_) => {
-            let transition = match apply_discovery_event(state, event, reply_target, observed_at) {
-                Ok(transition) => transition,
-                Err(error) => return Err(error),
-            };
+            let transition = apply_discovery_event(state, event, reply_target, observed_at)?;
             assert(protocol_state_well_formed(&transition.state));
             assert(action_list_well_formed(&transition.actions));
             Ok(ProtocolEventTransition::Updated(transition))
