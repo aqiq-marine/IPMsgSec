@@ -190,101 +190,26 @@ function App() {
   }
 
   return (
-    <main className="shell">
-      <header className="titlebar">
-        <div className="brand"><span className="brand-mark">IP</span><span>IPMsgSec</span></div>
-        <span className={"status " + (running ? "status-online" : "")}>
-          <span className="status-dot" />{running ? "Session running" : "Not connected"}
-        </span>
-      </header>
-
-      <section className="workspace">
-        {!running ? (
-          <form className="panel setup-panel" onSubmit={startSession}>
-            <p className="eyebrow">NETWORK SESSION</p>
-            <h1>Start peer discovery</h1>
-            <p className="description">
-              Configure the IPv4 socket and one or more explicit discovery targets.
-              The session keeps running when this window is hidden to the tray.
-            </p>
-            <label>Bind address
-              <input value={bindAddress} onChange={(event) => setBindAddress(event.target.value)} required />
-            </label>
-            <label>Discovery target(s)
-              <input value={announceTargets} onChange={(event) => setAnnounceTargets(event.target.value)}
-                placeholder="192.168.1.255:2425 or 255.255.255.255:2425" required />
-              <small>Enter comma-separated IPv4 socket addresses. Broadcast destinations are not selected automatically.</small>
-            </label>
-            <div className="two-columns">
-              <label>Username
-                <input value={username} onChange={(event) => setUsername(event.target.value)} required maxLength={64} />
-              </label>
-              <label>Hostname
-                <input value={hostname} onChange={(event) => setHostname(event.target.value)} required maxLength={64} />
-              </label>
-            </div>
-            <button type="submit" disabled={busy}>Start session</button>
-          </form>
-        ) : (
-          <>
-            <section className="panel session-panel">
-              <div className="section-heading">
-                <div>
-                  <p className="eyebrow">NETWORK SESSION</p>
-                  <h1>Peer discovery</h1>
-                  <p className="description">Listening on {localAddress}. The worker remains active while the window is in the tray.</p>
-                </div>
-                <div className="actions">
-                  <button className="secondary" onClick={discover} disabled={busy}>Discover</button>
-                  <button className="secondary" onClick={() => void setPresence(!isAbsent)} disabled={busy}>
-                    {isAbsent ? "Return to presence" : "Set absence"}
-                  </button>
-                  <button className="quiet" onClick={stopSession} disabled={busy}>Stop session</button>
-                </div>
-              </div>
-              <p className="presence-status">Local status: <strong>{isAbsent ? "Absent" : "Present"}</strong></p>
-              <div className="peer-heading"><h2>Peers</h2><span>{peers.length} observed</span></div>
-              {peers.length === 0 ? (
-                <div className="empty-state">No peers discovered yet. Check the discovery target and network firewall.</div>
-              ) : (
-                <ul className="peer-list">
-                  {peers.map((peer) => (
-                    <li key={peer.address} className={selectedTarget === peer.address ? "selected" : ""}>
-                      <button className="peer-select" onClick={() => setSelectedTarget(peer.address)}>
-                        <span className="peer-avatar">{decodeIdentity(peer.peer.identity.username).slice(0, 2).toUpperCase()}</span>
-                        <span className="peer-meta">
-                          <strong>{identityLabel(peer.peer)}</strong>
-                          <small>{peer.address} · {peer.peer.supports_utf8 ? "UTF-8" : "CP932"} · {peer.peer.is_absent ? "Absent" : "Present"}</small>
-                        </span>
-                        <span className="peer-check">{selectedTarget === peer.address ? "●" : "○"}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <form className="composer" onSubmit={sendMessage}>
-                <label htmlFor="message">Message {selectedPeer ? "to " + identityLabel(selectedPeer.peer) : ""}</label>
-                <div className="composer-row">
-                  <input id="message" value={message} onChange={(event) => setMessage(event.target.value)}
-                    placeholder={selectedPeer ? "Write a message…" : "Select an observed peer first"} disabled={!selectedPeer} />
-                  <button type="submit" disabled={busy || !selectedPeer || !message.trim()}>Send</button>
-                </div>
-                <small>UDP submission is not a delivery acknowledgement.</small>
-              </form>
-            </section>
-            <section className="panel activity-panel">
-              <div className="peer-heading"><h2>Activity</h2><span>Latest events</span></div>
-              {activity.length === 0 ? <div className="empty-state">Session events will appear here.</div> : (
-                <ul className="activity-list">
-                  {activity.map((item, index) => <li key={String(index) + "-" + item}>{item}</li>)}
-                </ul>
-              )}
-            </section>
-          </>
-        )}
-        {error && <div className="error-banner">{error}</div>}
-      </section>
-      <footer><span>IPMsgSec 0.1.0</span><span>Protocol core · Verus proof boundary unchanged</span></footer>
+    <main className="ipmsg-window">
+      <header className="titlebar"><div className="app-title"><span className="app-icon">IP</span><span>IP Messenger</span></div><span className="window-state">{running ? "接続中" : "未接続"}</span></header>
+      {!running ? (
+        <form className="connect-dialog" onSubmit={startSession}>
+          <h1>IP Messenger</h1><p>ネットワーク設定を入力して開始してください。</p>
+          <label>バインドアドレス<input value={bindAddress} onChange={(event) => setBindAddress(event.target.value)} required /></label>
+          <label>検索先アドレス<input value={announceTargets} onChange={(event) => setAnnounceTargets(event.target.value)} placeholder="192.168.1.255:2425" required /><small>複数指定する場合はカンマで区切ります。</small></label>
+          <div className="two-columns"><label>ユーザー名<input value={username} onChange={(event) => setUsername(event.target.value)} required maxLength={64} /></label><label>コンピュータ名<input value={hostname} onChange={(event) => setHostname(event.target.value)} required maxLength={64} /></label></div>
+          <button type="submit" disabled={busy}>開始</button>
+        </form>
+      ) : (
+        <>
+          <nav className="toolbar"><button onClick={discover} disabled={busy}>🔍 検索</button><button onClick={() => void setPresence(!isAbsent)} disabled={busy}>{isAbsent ? "在席に戻る" : "離席"}</button><span className="toolbar-separator" /><button onClick={stopSession} disabled={busy}>終了</button><span className="toolbar-info">{localAddress}</span></nav>
+          <section className="messenger-layout">
+            <aside className="users-pane"><div className="pane-title">ユーザー一覧 <span>{peers.length}</span></div>{peers.length === 0 ? <div className="empty-state">ユーザーを検索中です…</div> : <ul className="peer-list">{peers.map((peer) => <li key={peer.address} className={selectedTarget === peer.address ? "selected" : ""}><button className="peer-select" onClick={() => setSelectedTarget(peer.address)}><span className="presence-dot" /><span className="peer-meta"><strong>{identityLabel(peer.peer)}</strong><small>{peer.address}{peer.peer.is_absent ? " (離席中)" : ""}</small></span></button></li>)}</ul>}</aside>
+            <section className="conversation-pane"><div className="conversation-title">{selectedPeer ? <><strong>{identityLabel(selectedPeer.peer)}</strong><small>{selectedPeer.address} · {selectedPeer.peer.supports_utf8 ? "UTF-8" : "CP932"}</small></> : <strong>送信先を選択してください</strong>}</div><div className="activity-list">{activity.length === 0 ? <div className="empty-state">メッセージと通知がここに表示されます。</div> : activity.map((item, index) => <div className="activity-item" key={String(index) + "-" + item}>{item}</div>)}</div><form className="composer" onSubmit={sendMessage}><textarea id="message" value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.ctrlKey && event.key === "Enter") event.currentTarget.form?.requestSubmit(); }} placeholder={selectedPeer ? "メッセージを入力してください" : "ユーザーを選択してください"} disabled={!selectedPeer} rows={4} /><div className="composer-footer"><small>送信ボタンまたは Ctrl+Enter</small><button type="submit" disabled={busy || !selectedPeer || !message.trim()}>送信</button></div></form></section>
+          </section>
+        </>
+      )}
+      {error && <div className="error-banner">{error}</div>}<footer><span>IP Messenger互換 · IPMsgSec</span><span className={running ? "online" : ""}>● {running ? "オンライン" : "オフライン"}</span></footer>
     </main>
   );
 }
