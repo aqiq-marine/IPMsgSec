@@ -41,9 +41,9 @@ pub fn parse_and_classify<'a>(
 }
 
 /// Compose parsing, classification, and the discovery state transition.
-pub fn parse_and_apply_discovery<'a>(
+pub fn parse_and_apply_discovery(
     state: &ProtocolState,
-    bytes: &'a [u8],
+    bytes: &[u8],
     reply_target: ReplyTarget,
     observed_at: u64,
 ) -> (result: Result<DiscoveryTransition, CompositionError>)
@@ -55,10 +55,7 @@ pub fn parse_and_apply_discovery<'a>(
             Err(_) => true,
         },
 {
-    let event = match parse_and_classify(bytes) {
-        Ok(event) => event,
-        Err(error) => return Err(error),
-    };
+    let event = parse_and_classify(bytes)?;
     match apply_discovery_event(state, &event, reply_target, observed_at) {
         Ok(transition) => Ok(transition),
         Err(error) => Err(CompositionError::Discovery(error)),
