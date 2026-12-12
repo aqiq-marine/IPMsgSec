@@ -422,6 +422,7 @@ pub fn classify_packet<'a>(
                     AttachmentParseError::MissingMessage
                     | AttachmentParseError::MissingField
                     | AttachmentParseError::EmptyField
+                    | AttachmentParseError::InvalidDecimal
                     | AttachmentParseError::InvalidHex
                     | AttachmentParseError::NumericOverflow
                     | AttachmentParseError::FilenameTooLong

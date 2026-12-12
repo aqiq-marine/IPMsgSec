@@ -62,6 +62,7 @@ pub enum AttachmentParseError {
     MissingMessage,
     MissingField,
     EmptyField,
+    InvalidDecimal,
     InvalidHex,
     NumericOverflow,
     FilenameTooLong,
@@ -96,11 +97,36 @@ fn parse_hex(bytes: &[u8]) -> Result<u64, AttachmentParseError> {
     Ok(value)
 }
 
+fn parse_decimal(bytes: &[u8]) -> Result<u64, AttachmentParseError> {
+    if bytes.is_empty() {
+        return Err(AttachmentParseError::EmptyField);
+    }
+    let mut value = 0u64;
+    let mut index = 0usize;
+    while index < bytes.len()
+        invariant index <= bytes.len(),
+        decreases bytes.len() - index,
+    {
+        let digit = match bytes[index] {
+            b'0'..=b'9' => bytes[index] - b'0',
+            _ => return Err(AttachmentParseError::InvalidDecimal),
+        } as u64;
+        if value > (u64::MAX - digit) / 10 {
+            return Err(AttachmentParseError::NumericOverflow);
+        }
+        value = value * 10 + digit;
+        index += 1;
+    }
+    Ok(value)
+}
+
 fn parse_attachment_record<'a>(
     metadata: &'a [u8],
 ) -> Result<Attachment<'a>, AttachmentParseError> {
     let mut cursor = 0usize;
-    let file_id = parse_hex(next_field(metadata, &mut cursor, false)?)?;
+    // The legacy Windows client emits file IDs as decimal text. The size,
+    // timestamp, and attributes that follow remain hexadecimal.
+    let file_id = parse_decimal(next_field(metadata, &mut cursor, false)?)?;
     let filename = next_field(metadata, &mut cursor, true)?;
     if filename.len() > MAX_ATTACHMENT_FILENAME_BYTES {
         return Err(AttachmentParseError::FilenameTooLong);
@@ -261,6 +287,12 @@ mod tests {
     }
 
     #[test]
+    fn parses_large_legacy_decimal_file_id_without_reinterpreting_it_as_hex() {
+        let offer = parse_attachment_offer(b"\x001004101403:report.txt:10:5:1:").unwrap();
+        assert_eq!(offer.attachments.get(0).unwrap().file_id, 1_004_101_403);
+    }
+
+    #[test]
     fn accepts_an_attachment_without_a_message_body() {
         let offer = parse_attachment_offer(b"\x001:report.txt:10:5:1:\x07").unwrap();
         assert!(offer.message.is_empty());
@@ -296,7 +328,7 @@ mod tests {
     fn rejects_malformed_fields_and_unsupported_kind() {
         assert_eq!(
             parse_attachment_offer(b"hello\x00x:a:1:1:1:"),
-            Err(AttachmentParseError::InvalidHex)
+            Err(AttachmentParseError::InvalidDecimal)
         );
         assert_eq!(
             parse_attachment_offer(b"hello\x001:a:1:1:2:"),

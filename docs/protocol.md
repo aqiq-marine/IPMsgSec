@@ -100,6 +100,12 @@ The upstream protocol draft specifies that `IPMSG_CAPUTF8OPT` is advertised on B
 
 The current message classifier accepts `IPMSG_SENDCHECKOPT`, `IPMSG_READCHECKOPT`, and `IPMSG_SECRETOPT` as explicit message metadata and exposes them on the protocol/application event. `IPMSG_SENDCHECKOPT` produces a bounded `IPMSG_RECVMSG` response containing the original packet number. A CLI message carrying `IPMSG_READCHECKOPT` is treated as opened after display and produces a bounded `IPMSG_READMSG`; `IPMSG_READMSG` requests receive `IPMSG_ANSREADMSG`. For plain messages without `IPMSG_FILEATTACHOPT`, a NUL-separated suffix is treated as an unimplemented command extension: the bounded prefix is displayed and the suffix is ignored. Attachment packets remain strict and are parsed only when `IPMSG_FILEATTACHOPT` is present; an attachment may have an empty user-visible message, but its bounded file metadata must still be complete and valid. The official file-list wire form uses BEL (`0x07`, `FILELIST_SEPARATOR`) between attachment records; up to eight regular-file records are retained and exposed individually, while directory records, unknown extensions, and over-limit counts are rejected. Sealed-message delete notifications and retries remain separate follow-up work. The protocol-core models capability and message-encoding decisions; the encoding_rs conversion, UDP adapter, and CLI remain unverified boundaries.
 
+For legacy file attachments, the `fileID` field is decimal text, while the
+size, modification time, and attributes are hexadecimal. The TCP
+`IPMSG_GETFILEDATA` request uses the original packet ID, file ID, and offset
+as hexadecimal text. This distinction is required for interoperability with
+the official Windows client.
+
 Absence-information requests are bounded, option-free commands. The application
 responds to `IPMSG_GETABSENCEINFO` with `IPMSG_SENDABSENCEINFO`; while local
 absence mode is active it returns the configured bounded notice, otherwise it
