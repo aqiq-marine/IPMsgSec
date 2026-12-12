@@ -607,7 +607,11 @@ pub fn encode_file_offer(offer: FileOfferPacket<'_>) -> Result<Vec<u8>, EncodeEr
                 value
             });
     let mut metadata = Vec::new();
-    metadata.extend_from_slice(format!("{:x}:", file_id).as_bytes());
+    // The reference Windows client parses the file ID in the legacy
+    // attachment list as decimal, then emits that same value as hexadecimal
+    // in GETFILEDATA. Keep the internal ID numeric, but use decimal here for
+    // interoperability with that client.
+    metadata.extend_from_slice(format!("{file_id}:").as_bytes());
     metadata.extend_from_slice(&escaped_name);
     metadata.extend_from_slice(
         format!(":{:x}:{:x}:{:x}:", size, modified_time, file_attributes).as_bytes(),
@@ -978,6 +982,24 @@ mod tests {
             encode_send_message(1, b"alice", b"pc", "こんにちは".as_bytes()),
             Err(EncodeError::NonAsciiMessage)
         );
+    }
+
+    #[test]
+    fn encodes_legacy_attachment_file_id_as_decimal() {
+        let bytes = encode_file_offer(FileOfferPacket {
+            packet_number: 1,
+            username: b"alice",
+            hostname: b"pc",
+            message: b"file",
+            filename: b"test.txt",
+            file_id: 0x12,
+            size: 1,
+            modified_time: 2,
+            file_attributes: 1,
+            encoding: MessageEncoding::Cp932,
+        })
+        .unwrap();
+        assert!(bytes.ends_with(b"18:test.txt:1:2:1:"));
     }
 
     #[test]

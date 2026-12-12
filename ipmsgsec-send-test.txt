@@ -1,0 +1,2 @@
+IPMsgSec file transfer test
+This file was sent by the IPMsgSec CLI.

@@ -51,6 +51,8 @@ The frontend uses these narrow commands:
 - discover: request another BR_ENTRY.
 - get_snapshot: retrieve the current observed peer list.
 - send_message: submit text to an observed peer endpoint.
+- send_file: open a native file picker and offer one selected regular file to an observed peer endpoint. The selected path crosses only the Tauri command boundary; file access remains owned by the application worker.
+- accept_file: save a received file offer into the configured destination after filename and offer correlation checks in the application worker.
 - stop_session: gracefully stop the worker while leaving the desktop process alive.
 
 A successful send means only that the local UDP socket accepted the datagram. It is not a remote delivery acknowledgement. Peer identities and source addresses are observations, not authenticated identities.

@@ -68,13 +68,21 @@ pub fn parse_file_data_request(
         None => return Err(FileRequestParseError::MissingField),
     };
     let second = first + 1 + second_relative;
-    if bytes[second + 1..].contains(&b':') {
+    let offset_end = if bytes.ends_with(b":") {
+        bytes.len() - 1
+    } else {
+        bytes.len()
+    };
+    if offset_end <= second + 1 {
+        return Err(FileRequestParseError::ExtraField);
+    }
+    if bytes[second + 1..offset_end].contains(&b':') {
         return Err(FileRequestParseError::ExtraField);
     }
     Ok(FileDataRequest {
         packet_id: parse_hex(&bytes[..first])?,
         file_id: parse_hex(&bytes[first + 1..second])?,
-        offset: parse_hex(&bytes[second + 1..])?,
+        offset: parse_hex(&bytes[second + 1..offset_end])?,
     })
 }
 
@@ -102,12 +110,18 @@ mod tests {
     }
 
     #[test]
+    fn accepts_the_legacy_trailing_field_separator() {
+        assert_eq!(parse_file_data_request(b"AB:CD:EF:").unwrap().offset, 0xef);
+    }
+
+    #[test]
     fn rejects_empty_missing_and_extra_fields() {
         for input in [
             b"".as_slice(),
             b"1".as_slice(),
             b"1:2".as_slice(),
             b"1:2:3:4",
+            b"1:2:3::",
         ] {
             assert!(
                 parse_file_data_request(input).is_err(),

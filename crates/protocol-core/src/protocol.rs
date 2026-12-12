@@ -124,6 +124,7 @@ pub enum ProtocolEvent<'a> {
         sender: PeerIdentity<'a>,
         message: &'a [u8],
         encoding: MessageEncoding,
+        send_check_requested: bool,
         attachments: AttachmentList<'a>,
     },
     AbsenceInfoRequested { requester: PeerIdentity<'a> },
@@ -434,6 +435,7 @@ pub fn classify_packet<'a>(
                     sender: identity,
                     message: offer.message,
                     encoding,
+                    send_check_requested: packet.option_flags & IPMSG_SENDCHECKOPT != 0,
                     attachments: offer.attachments,
                 }
             } else {
@@ -493,9 +495,12 @@ pub fn classify_file_data_request<'a>(
 ) -> Result<(PeerIdentity<'a>, FileDataRequest), ProtocolError> {
     if (packet.command_word & 0xff) as u8 != 0x60
         || packet.option_flags != (packet.command_word & !0xffu32)
-        || packet.option_flags != 0
+        || (packet.option_flags != 0 && packet.option_flags != IPMSG_UTF8OPT)
     {
-        return Err(ProtocolError::UnsupportedCommand((packet.command_word & 0xff) as u8));
+        return Err(ProtocolError::UnsupportedOptions {
+            command_id: (packet.command_word & 0xff) as u8,
+            flags: packet.option_flags,
+        });
     }
     let identity = make_identity(packet.username, packet.hostname)?;
     let request = parse_file_data_request(packet.additional_data).map_err(|error| match error {
@@ -766,6 +771,21 @@ mod tests {
         assert_eq!(request.packet_id, 2);
         assert_eq!(request.file_id, 0x10);
         assert_eq!(request.offset, 0x20);
+    }
+
+    #[test]
+    fn accepts_utf8_flag_on_a_get_file_data_request() {
+        let parsed = Packet {
+            version: 1,
+            packet_number: 9,
+            username: b"alice",
+            hostname: b"workstation",
+            command_word: IPMSG_UTF8OPT | 0x60,
+            command: CommandKind::Unsupported(0x60),
+            option_flags: IPMSG_UTF8OPT,
+            additional_data: b"2:10:20",
+        };
+        assert!(classify_file_data_request(&parsed).is_ok());
     }
 
     #[test]

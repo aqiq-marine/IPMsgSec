@@ -1,5 +1,6 @@
 use std::env;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -15,6 +16,8 @@ struct Config {
     announce_to: Vec<SocketAddr>,
     send_to: Vec<SocketAddr>,
     message: Option<String>,
+    send_file: Option<PathBuf>,
+    auto_save_dir: Option<PathBuf>,
     username: String,
     hostname: String,
     absent: bool,
@@ -24,7 +27,8 @@ struct Config {
 fn usage() -> &'static str {
     r#"Usage: ipmsgsec-cli --bind <IPv4:port> --announce-to <IPv4:port>...
        --username <ASCII-name> --hostname <ASCII-host>
-       [--send-to <IPv4:port>... --message <text>]
+       [--send-to <IPv4:port>... [--message <text>] [--send-file <path>]]
+       [--auto-save-dir <folder>]
        [--absent]
        [--duration-secs <seconds>]
 
@@ -46,6 +50,8 @@ where
     let mut announce_to = Vec::new();
     let mut send_to = Vec::new();
     let mut message = None;
+    let mut send_file = None;
+    let mut auto_save_dir = None;
     let mut username = None;
     let mut hostname = None;
     let mut absent = false;
@@ -79,6 +85,8 @@ where
                 );
             }
             "--message" => message = Some(value),
+            "--send-file" => send_file = Some(PathBuf::from(value)),
+            "--auto-save-dir" => auto_save_dir = Some(PathBuf::from(value)),
             "--username" => username = Some(value),
             "--hostname" => hostname = Some(value),
             "--duration-secs" => {
@@ -106,8 +114,11 @@ where
     if send_to.iter().any(|address| !address.is_ipv4()) {
         return Err("all --send-to addresses must be IPv4".to_owned());
     }
-    if send_to.is_empty() != message.is_none() {
-        return Err("--send-to and --message must be supplied together".to_owned());
+    if send_to.is_empty() && (message.is_some() || send_file.is_some()) {
+        return Err("--send-to is required when sending a message or file".to_owned());
+    }
+    if !send_to.is_empty() && message.is_none() && send_file.is_none() {
+        return Err("--message or --send-file is required with --send-to".to_owned());
     }
     if let Some(body) = &message {
         if body.is_empty() {
@@ -139,6 +150,8 @@ where
         announce_to,
         send_to,
         message,
+        send_file,
+        auto_save_dir,
         username,
         hostname,
         absent,
@@ -261,6 +274,7 @@ fn run(config: Config) -> Result<(), String> {
                     }
                 }
                 AppEvent::FileOfferReceived {
+                    packet_id,
                     sender,
                     attachments,
                     ..
@@ -277,6 +291,20 @@ fn run(config: Config) -> Result<(), String> {
                             attachment.size,
                             String::from_utf8_lossy(&attachment.filename)
                         );
+                        if let Some(directory) = &config.auto_save_dir {
+                            match handle.accept_file(
+                                source,
+                                packet_id,
+                                attachment.file_id,
+                                directory.clone(),
+                            ) {
+                                Ok(path) => println!("  saved to {}", path.display()),
+                                Err(error) => eprintln!(
+                                    "  could not save file_id={} from {source}: {error}",
+                                    attachment.file_id
+                                ),
+                            }
+                        }
                     }
                 }
                 AppEvent::PeerJoined { change, .. } => {
@@ -284,7 +312,18 @@ fn run(config: Config) -> Result<(), String> {
                     if let Some(index) = pending_send_to.iter().position(|target| *target == source)
                     {
                         let target = pending_send_to.remove(index);
-                        if let Some(body) = &config.message {
+                        if let Some(path) = &config.send_file {
+                            let body = config
+                                .message
+                                .clone()
+                                .unwrap_or_else(|| "File attachment".to_owned());
+                            match handle.send_file(target, path.clone(), body) {
+                                Ok(()) => println!("Sent file {} to {target}", path.display()),
+                                Err(error) => {
+                                    eprintln!("could not send file to {target}: {error}")
+                                }
+                            }
+                        } else if let Some(body) = &config.message {
                             match handle.send_message(target, body.clone()) {
                                 Ok(encoding) => {
                                     println!("Sent SENDMSG to {target} using {encoding:?}")
@@ -331,6 +370,15 @@ fn run(config: Config) -> Result<(), String> {
                 }
             },
             Ok(ipmsgsec_app::SessionEvent::MessageSubmitted { .. }) => {}
+            Ok(ipmsgsec_app::SessionEvent::FileOfferSent {
+                target,
+                packet_id,
+                file_id,
+            }) => {
+                println!(
+                    "File offer sent to {target} (packet_id={packet_id:x}, file_id={file_id:x})"
+                );
+            }
             Ok(ipmsgsec_app::SessionEvent::TransportError { message }) => {
                 eprintln!("transport/application error: {message}");
             }

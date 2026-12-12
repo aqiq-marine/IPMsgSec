@@ -167,6 +167,7 @@ pub enum AppEvent {
         message: Vec<u8>,
         attachments: Vec<FileAttachmentDto>,
         encoding: TextEncoding,
+        send_check_requested: bool,
     },
     AbsenceInfoRequested {
         requester: PeerIdentityDto,
@@ -385,6 +386,7 @@ impl ApplicationSession {
                 sender,
                 message,
                 encoding,
+                send_check_requested,
                 attachments,
             } => Ok(SessionUpdate {
                 event: AppEvent::FileOfferReceived {
@@ -402,8 +404,17 @@ impl ApplicationSession {
                         })
                         .collect(),
                     encoding: encoding.into(),
+                    send_check_requested,
                 },
-                response_action: None,
+                // Legacy IPMsg senders may omit SENDCHECKOPT on file offers
+                // but still wait for the normal receive confirmation before
+                // serving the TCP payload. Sending this harmless confirmation
+                // for every file offer improves interoperability across those
+                // versions.
+                response_action: Some(ProtocolAction::SendReceiveCheck {
+                    target: received.reply_target(),
+                    packet_id,
+                }),
                 peers_changed: false,
             }),
             ProtocolEvent::AbsenceInfoRequested { requester } => Ok(SessionUpdate {

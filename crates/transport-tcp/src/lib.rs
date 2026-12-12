@@ -10,8 +10,8 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
 use ipmsgsec_protocol_core::{
-    FileDataRequest, MAX_PACKET_SIZE, Packet, ProtocolError, classify_file_data_request,
-    parse_packet,
+    FileDataRequest, IPMSG_UTF8OPT, MAX_PACKET_SIZE, MessageEncoding, Packet, ProtocolError,
+    classify_file_data_request, parse_packet,
 };
 
 pub const IPMSG_TCP_PORT: u16 = 2425;
@@ -25,6 +25,7 @@ pub fn encode_get_file_data_request(
     offer_packet_id: u64,
     file_id: u64,
     offset: u64,
+    encoding: MessageEncoding,
 ) -> Result<Vec<u8>, TcpFileError> {
     if username.is_empty()
         || hostname.is_empty()
@@ -36,9 +37,14 @@ pub fn encode_get_file_data_request(
         return Err(TcpFileError::OfferMismatch);
     }
     let packet = format!(
-        "1:{packet_number}:{user}:{host}:96:{offer_packet_id:x}:{file_id:x}:{offset:x}\0",
+        "1:{packet_number}:{user}:{host}:{command}:{offer_packet_id:x}:{file_id:x}:{offset:x}:\0",
         user = String::from_utf8_lossy(username),
         host = String::from_utf8_lossy(hostname),
+        command = 96_u32
+            | match encoding {
+                MessageEncoding::Utf8 => IPMSG_UTF8OPT,
+                MessageEncoding::Cp932 => 0,
+            },
     );
     if packet.len() > MAX_TCP_REQUEST_BYTES {
         return Err(TcpFileError::RequestTooLarge);
@@ -53,11 +59,16 @@ pub enum TcpFileError {
     MissingTerminator,
     Parse(ipmsgsec_protocol_core::ParseError),
     Protocol(ProtocolError),
+    InvalidRequestData(String),
     PeerMismatch {
         expected: SocketAddr,
         actual: SocketAddr,
     },
     OfferMismatch,
+    RequestedOfferMismatch {
+        packet_id: u64,
+        file_id: u64,
+    },
     InvalidOffset,
     ShortRead {
         expected: u64,
@@ -76,7 +87,10 @@ impl std::fmt::Display for TcpFileError {
             Self::RequestTooLarge => write!(f, "TCP request exceeds the bounded packet limit"),
             Self::MissingTerminator => write!(f, "TCP request has no NUL terminator"),
             Self::Parse(_) => write!(f, "TCP request packet is malformed"),
-            Self::Protocol(_) => write!(f, "TCP request uses unsupported semantics"),
+            Self::Protocol(error) => write!(f, "TCP request uses unsupported semantics: {error:?}"),
+            Self::InvalidRequestData(data) => {
+                write!(f, "TCP request additional data is malformed (hex: {data})")
+            }
             Self::PeerMismatch { expected, actual } => {
                 write!(
                     f,
@@ -84,6 +98,10 @@ impl std::fmt::Display for TcpFileError {
                 )
             }
             Self::OfferMismatch => write!(f, "TCP request does not match the offered file"),
+            Self::RequestedOfferMismatch { packet_id, file_id } => write!(
+                f,
+                "TCP request does not match the offered file (requested packet_id={packet_id:x}, file_id={file_id:x})"
+            ),
             Self::InvalidOffset => write!(f, "TCP file offset is outside the offered file"),
             Self::ShortRead { expected, actual } => {
                 write!(
@@ -129,7 +147,18 @@ pub fn parse_request_packet<'a>(
     bytes: &'a [u8],
 ) -> Result<(Packet<'a>, FileDataRequest), TcpFileError> {
     let packet = parse_packet(bytes).map_err(TcpFileError::Parse)?;
-    let (_, request) = classify_file_data_request(&packet).map_err(TcpFileError::Protocol)?;
+    let (_, request) = match classify_file_data_request(&packet) {
+        Ok(value) => value,
+        Err(ProtocolError::InvalidFileDataRequest) => {
+            let data = packet
+                .additional_data
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            return Err(TcpFileError::InvalidRequestData(data));
+        }
+        Err(error) => return Err(TcpFileError::Protocol(error)),
+    };
     Ok((packet, request))
 }
 

@@ -132,7 +132,11 @@ Not yet specified. Do not assume that this project is licensed for redistributio
 
 ## Initial implementation baseline
 
-The workspace now includes bounded peer discovery and a text-message CLI with UTF-8 capability negotiation and CP932 fallback. The protocol-core parser and state transition modules are selected by CI's Verus target; the UDP adapter and CLI remain unverified. See:
+The workspace now includes bounded peer discovery, text messaging, and a CLI
+with single-file sending and optional automatic receive saving. The CLI uses
+UTF-8 capability negotiation and CP932 fallback. The protocol-core parser and
+state transition modules are selected by CI's Verus target; the UDP adapter and
+CLI remain unverified. See:
 - [Toolchain setup](docs/toolchain.md)
 - [MVP wire protocol subset](docs/protocol.md)
 - [Protocol core crate](crates/protocol-core/)
@@ -156,9 +160,9 @@ interoperability has already been tested.
 
 The CLI advertises UTF-8 capability during discovery and selects UTF-8 or CP932
 per destination when sending `IPMSG_SENDMSG`. It decodes incoming messages
-according to `IPMSG_UTF8OPT` and displays malformed bytes safely. The UDP
-adapter and CLI remain unverified; acknowledgements, retries, and attachments
-are not yet implemented. See [CLI discovery and messaging](docs/cli-discovery.md).
+according to `IPMSG_UTF8OPT` and displays malformed bytes safely. File offers
+can be sent with `--send-file` and saved with `--auto-save-dir`; the UDP
+adapter and CLI remain unverified. See [CLI discovery and messaging](docs/cli-discovery.md).
 
 
 ## Shared application API

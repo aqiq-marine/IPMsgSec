@@ -38,6 +38,7 @@ type SessionEvent =
   | { type: "started"; local_address: string }
   | { type: "protocol"; source: string; event: ProtocolEvent }
   | { type: "message_submitted"; target: string; encoding: string }
+  | { type: "file_offer_sent"; target: string; packet_id: number; file_id: number }
   | { type: "transport_error"; message: string }
   | { type: "events_dropped"; count: number }
   | { type: "stopped" };

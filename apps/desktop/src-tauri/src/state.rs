@@ -18,6 +18,7 @@ enum DesktopSessionEvent {
     Started { local_address: String },
     Protocol { source: String, event: AppEvent },
     MessageSubmitted { target: String, encoding: TextEncoding },
+    FileOfferSent { target: String, packet_id: u64, file_id: u64 },
     TransportError { message: String },
     EventsDropped { count: u64 },
     Stopped,
@@ -36,6 +37,11 @@ impl From<SessionEvent> for DesktopSessionEvent {
             SessionEvent::MessageSubmitted { target, encoding } => Self::MessageSubmitted {
                 target: target.to_string(),
                 encoding,
+            },
+            SessionEvent::FileOfferSent { target, packet_id, file_id } => Self::FileOfferSent {
+                target: target.to_string(),
+                packet_id,
+                file_id,
             },
             SessionEvent::TransportError { message } => Self::TransportError { message },
             SessionEvent::EventsDropped { count } => Self::EventsDropped { count },

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,9 +18,9 @@ use ipmsgsec_transport_tcp::{
     serve_validated_file_range,
 };
 use ipmsgsec_transport_udp::{
-    FileOfferPacket, RECEIVE_BUFFER_SIZE, ReceiveError, UdpTransport, encode_broadcast_absence,
-    encode_broadcast_entry, encode_broadcast_exit, encode_file_offer, encode_read_message,
-    encode_send_absence_info, encode_text_body,
+    FileOfferPacket, RECEIVE_BUFFER_SIZE, ReceiveError, UdpTransport, decode_text_body,
+    encode_broadcast_absence, encode_broadcast_entry, encode_broadcast_exit, encode_file_offer,
+    encode_read_message, encode_send_absence_info, encode_text_body,
 };
 
 use crate::{
@@ -30,6 +30,7 @@ use crate::{
 const DEFAULT_QUEUE_CAPACITY: usize = 64;
 const MAX_QUEUE_CAPACITY: usize = 1024;
 const MAX_FILE_OFFERS: usize = 64;
+const MAX_FILENAME_COLLISION_ATTEMPTS: u32 = 100;
 const MAX_READ_NOTIFICATIONS: usize = 64;
 const RECEIVE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -78,6 +79,11 @@ pub enum SessionEvent {
         target: SocketAddr,
         encoding: TextEncoding,
     },
+    FileOfferSent {
+        target: SocketAddr,
+        packet_id: u64,
+        file_id: u64,
+    },
     TransportError {
         message: String,
     },
@@ -106,7 +112,7 @@ pub struct SessionSnapshot {
 }
 
 /// Errors returned by the frontend-facing service handle.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ServiceError {
     InvalidQueueCapacity,
     InvalidConfiguration,
@@ -114,6 +120,7 @@ pub enum ServiceError {
     WorkerStopped,
     WorkerPanicked,
     OperationFailed,
+    FileTransferFailed(String),
     PeerNotObserved,
     MessageEncodingFailed,
     DatagramSendFailed,
@@ -131,6 +138,7 @@ impl std::fmt::Display for ServiceError {
             Self::WorkerStopped => write!(f, "application worker has stopped"),
             Self::WorkerPanicked => write!(f, "application worker panicked"),
             Self::OperationFailed => write!(f, "application operation failed"),
+            Self::FileTransferFailed(message) => write!(f, "file transfer failed: {message}"),
             Self::PeerNotObserved => write!(f, "target is not a currently observed peer"),
             Self::MessageEncodingFailed => {
                 write!(f, "message cannot be encoded for the target peer")
@@ -406,6 +414,7 @@ struct IncomingOffer {
     file_id: u64,
     filename: Vec<u8>,
     size: u64,
+    encoding: TextEncoding,
 }
 
 struct FileOfferRequest {
@@ -425,7 +434,7 @@ fn send_file_offer(
     transport: &UdpTransport,
     context: FileOfferContext<'_>,
     request: FileOfferRequest,
-) -> Result<(), ServiceError> {
+) -> Result<(u64, u64), ServiceError> {
     let FileOfferContext {
         config,
         packet_numbers,
@@ -448,8 +457,14 @@ fn send_file_offer(
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or(ServiceError::OperationFailed)?;
+        .ok_or_else(|| {
+            ServiceError::FileTransferFailed("received offer was not found".to_owned())
+        })?;
     let packet_id = packet_numbers.take()?;
+    // The reference Windows client stores attachment IDs in a signed 32-bit
+    // field and uses a 30-bit random base. Keep this ID in that interoperable
+    // range; the UDP encoder renders it in the client's decimal legacy form.
+    let file_id = (packet_numbers.take()? & 0x3fff_ffff).max(1);
     let encoding = if peer.supports_utf8 {
         TextEncoding::Utf8
     } else {
@@ -464,7 +479,7 @@ fn send_file_offer(
         hostname: &config.hostname,
         message: &body,
         filename: file_name.as_bytes(),
-        file_id: packet_id,
+        file_id,
         size: metadata.len(),
         modified_time: 0,
         file_attributes: 1,
@@ -478,15 +493,15 @@ fn send_file_offer(
         return Err(ServiceError::DatagramSendFailed);
     }
     offers.insert(
-        (target, packet_id, packet_id),
+        (target, packet_id, file_id),
         FileOffer {
             path,
             packet_id,
-            file_id: packet_id,
+            file_id,
             size: metadata.len(),
         },
     );
-    Ok(())
+    Ok((packet_id, file_id))
 }
 
 fn read_and_serve_offer(
@@ -504,7 +519,12 @@ fn read_and_serve_offer(
                 && *file_id == request.file_id
         })
         .map(|(_, offer)| offer)
-        .ok_or(ipmsgsec_transport_tcp::TcpFileError::OfferMismatch)?;
+        .ok_or_else(
+            || ipmsgsec_transport_tcp::TcpFileError::RequestedOfferMismatch {
+                packet_id: request.packet_id,
+                file_id: request.file_id,
+            },
+        )?;
     let mut file = File::open(&offer.path)?;
     serve_validated_file_range(
         stream,
@@ -533,25 +553,47 @@ fn accept_incoming_file(
         })
         .map(|(_, offer)| offer)
         .ok_or(ServiceError::OperationFailed)?;
-    let filename =
-        std::str::from_utf8(&offer.filename).map_err(|_| ServiceError::OperationFailed)?;
+    let filename = match decode_text_body(&offer.filename, offer.encoding.into()) {
+        Ok(filename) => filename,
+        Err(_) if offer.encoding == TextEncoding::Cp932 => {
+            // Some legacy clients send UTF-8 filenames without setting the
+            // message-wide UTF-8 option. Accept that compatibility deviation
+            // only after strict CP932 decoding fails; the resulting name is
+            // still subjected to the same path and filename policy below.
+            String::from_utf8(offer.filename.clone()).map_err(|_| {
+                ServiceError::FileTransferFailed("filename is not valid UTF-8".to_owned())
+            })?
+        }
+        Err(_) => {
+            return Err(ServiceError::FileTransferFailed(
+                "filename decoding failed".to_owned(),
+            ));
+        }
+    }
+    .replace("::", ":");
     if filename.is_empty()
         || filename == "."
         || filename == ".."
         || filename.contains('/')
         || filename.contains('\\')
+        || filename.contains(':')
+        || filename.ends_with('.')
+        || filename.ends_with(' ')
         || filename.chars().any(|character| character.is_control())
     {
-        return Err(ServiceError::OperationFailed);
+        return Err(ServiceError::FileTransferFailed(
+            "unsafe filename".to_owned(),
+        ));
     }
-    fs::create_dir_all(&destination).map_err(|_| ServiceError::OperationFailed)?;
-    let final_path = destination.join(filename);
-    if final_path.exists() {
-        return Err(ServiceError::OperationFailed);
-    }
+    fs::create_dir_all(&destination).map_err(|error| {
+        ServiceError::FileTransferFailed(format!("create destination: {error}"))
+    })?;
+    let final_path = unique_destination_path(&destination, &filename)?;
     let temporary_path = destination.join(format!(".{file_id:x}.ipmsgsec-part"));
     if temporary_path.exists() {
-        return Err(ServiceError::OperationFailed);
+        return Err(ServiceError::FileTransferFailed(
+            "temporary file already exists".to_owned(),
+        ));
     }
     let result = (|| {
         let request_number = packet_numbers.take()?;
@@ -562,46 +604,116 @@ fn accept_incoming_file(
             offer.packet_id,
             offer.file_id,
             0,
+            offer.encoding.into(),
         )
-        .map_err(|_| ServiceError::OperationFailed)?;
+        .map_err(|_| {
+            ServiceError::FileTransferFailed("could not encode GETFILEDATA request".to_owned())
+        })?;
         let mut stream = TcpStream::connect_timeout(
             &SocketAddr::new(source.ip(), source.port()),
             Duration::from_secs(10),
         )
-        .map_err(|_| ServiceError::OperationFailed)?;
-        configure_stream(&stream, Some(Duration::from_secs(30)))
-            .map_err(|_| ServiceError::OperationFailed)?;
-        stream
-            .write_all(&request)
-            .map_err(|_| ServiceError::OperationFailed)?;
+        .map_err(|error| ServiceError::FileTransferFailed(format!("connect to sender: {error}")))?;
+        configure_stream(&stream, Some(Duration::from_secs(30))).map_err(|error| {
+            ServiceError::FileTransferFailed(format!("configure TCP stream: {error}"))
+        })?;
+        stream.write_all(&request).map_err(|error| {
+            ServiceError::FileTransferFailed(format!("send GETFILEDATA request: {error}"))
+        })?;
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temporary_path)
-            .map_err(|_| ServiceError::OperationFailed)?;
+            .map_err(|error| {
+                ServiceError::FileTransferFailed(format!("create temporary file: {error}"))
+            })?;
         let mut remaining = offer.size;
+        let mut received = 0_u64;
         let mut buffer = [0_u8; 16 * 1024];
         while remaining > 0 {
             let wanted = remaining.min(buffer.len() as u64) as usize;
-            let count = stream
-                .read(&mut buffer[..wanted])
-                .map_err(|_| ServiceError::OperationFailed)?;
+            let count = stream.read(&mut buffer[..wanted]).map_err(|error| {
+                ServiceError::FileTransferFailed(format!("read file data: {error}"))
+            })?;
             if count == 0 {
-                return Err(ServiceError::OperationFailed);
+                return Err(ServiceError::FileTransferFailed(format!(
+                    "sender closed before declared size (received {received} of {} bytes)",
+                    offer.size
+                )));
             }
-            file.write_all(&buffer[..count])
-                .map_err(|_| ServiceError::OperationFailed)?;
+            file.write_all(&buffer[..count]).map_err(|error| {
+                ServiceError::FileTransferFailed(format!("write temporary file: {error}"))
+            })?;
             remaining -= count as u64;
+            received = received.saturating_add(count as u64);
         }
-        file.flush().map_err(|_| ServiceError::OperationFailed)?;
+        file.flush().map_err(|error| {
+            ServiceError::FileTransferFailed(format!("flush temporary file: {error}"))
+        })?;
         drop(file);
-        fs::rename(&temporary_path, &final_path).map_err(|_| ServiceError::OperationFailed)?;
+        fs::rename(&temporary_path, &final_path).map_err(|error| {
+            ServiceError::FileTransferFailed(format!("rename downloaded file: {error}"))
+        })?;
         Ok(final_path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary_path);
     }
     result
+}
+
+fn unique_destination_path(destination: &Path, filename: &str) -> Result<PathBuf, ServiceError> {
+    let source = Path::new(filename);
+    let stem = source
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .ok_or(ServiceError::OperationFailed)?;
+    let extension = source
+        .extension()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .map(|value| format!(".{value}"))
+        .unwrap_or_default();
+    let normalized_stem = stem.to_ascii_uppercase();
+    let reserved = matches!(
+        normalized_stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if reserved || stem.ends_with(' ') || stem.ends_with('.') {
+        return Err(ServiceError::OperationFailed);
+    }
+    let initial = destination.join(filename);
+    if !initial.exists() {
+        return Ok(initial);
+    }
+    for index in 1..=MAX_FILENAME_COLLISION_ATTEMPTS {
+        let candidate = destination.join(format!("{stem} ({index}){extension}"));
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    Err(ServiceError::OperationFailed)
 }
 
 impl PacketNumbers {
@@ -890,6 +1002,17 @@ fn run_worker(
                             message,
                         },
                     );
+                    let result = result.map(|(packet_id, file_id)| {
+                        emit(
+                            &events,
+                            SessionEvent::FileOfferSent {
+                                target,
+                                packet_id,
+                                file_id,
+                            },
+                            &mut dropped_events,
+                        );
+                    });
                     let _ = reply.send(result);
                 }
                 Ok(WorkerCommand::AcceptFile {
@@ -1024,6 +1147,7 @@ fn run_worker(
                             | AppEvent::FileOfferReceived { .. } => {
                                 if let AppEvent::FileOfferReceived {
                                     packet_id,
+                                    encoding,
                                     attachments,
                                     ..
                                 } = &update.event
@@ -1036,6 +1160,7 @@ fn run_worker(
                                                 file_id: attachment.file_id,
                                                 filename: attachment.filename.clone(),
                                                 size: attachment.size,
+                                                encoding: (*encoding).into(),
                                             },
                                         );
                                     }
