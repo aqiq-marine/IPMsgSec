@@ -43,7 +43,7 @@ The MVP is a small LAN text messenger, not the whole IP Messenger feature set.
 | Parser totality for bounded input | Verus proof | Every input within the declared maximum returns a packet or structured error. |
 | Bounds and arithmetic safety | Verus proof + checked operations | Validate indices and lengths before use. |
 | State invariants | Verus proof | Every accepted event preserves peer/message invariants. |
-| No shell/command execution from packets | Architectural restriction + review/tests | Network data is never passed to a shell or interpreted as executable input. |
+| No shell/command execution from packets | Core Verus effect theorem + architectural review/tests | Core events/actions have no process-execution effect; the CLI, desktop shell, OS, and dependencies remain outside the theorem. |
 | No unintended secret disclosure | Future work | A later information-flow policy must define public/secret data and observations. |
 | OS / compiler / dependencies | Assumptions and trust boundary | Not proven by protocol-core proofs. |
 

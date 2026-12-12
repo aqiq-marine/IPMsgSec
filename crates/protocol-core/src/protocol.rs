@@ -179,7 +179,10 @@ fn parse_read_notification_id(
     command_id: u8,
     flags: u32,
     additional_data: &[u8],
-) -> Result<u64, ProtocolError> {
+) -> (result: Result<u64, ProtocolError>)
+    requires
+        additional_data.len() <= usize::MAX as int,
+{
     let end = additional_data
         .iter()
         .position(|byte| matches!(byte, 0 | b'\r' | b'\n'))
@@ -263,6 +266,7 @@ pub fn classify_packet<'a>(
             Err(_) => true,
         }
 {
+    assert(packet.additional_data.len() <= usize::MAX as int);
     let command_id = (packet.command_word & 0xff) as u8;
     let command_matches = match packet.command {
         CommandKind::BroadcastEntry => command_id == 1,

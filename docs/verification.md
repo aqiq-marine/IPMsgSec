@@ -45,6 +45,29 @@ The claim is supported by Verus contracts and checked executable operations.
 It covers the verified core's model and code paths; it does not prove the
 behavior of the OS, compiler, socket implementation, or dependencies.
 
+### Additional claim — received message data has no execution effect
+
+The core's effect vocabulary contains only data delivery, state transition,
+and typed protocol response. For every core event and response action:
+
+```text
+event : ProtocolEvent
+    ==> non_executing(event)
+
+action : ProtocolAction
+    ==> non_executing(action)
+
+effect : CoreEffect
+    ==> !is_process_execution(effect)
+```
+
+Verus checks these exhaustive finite-enum cases in
+`execution_contract.rs`. In particular, the message body remains a borrowed
+byte slice inside a data event; it cannot become a shell command or dynamic
+loader request within the verified core. This theorem does not prove the
+absence of process execution in the unverified CLI, desktop shell, OS, or
+third-party dependencies.
+
 ### Claim 3 — state-invariant preservation
 
 For a state satisfying `I`, accepted events preserve `I`, while rejected
@@ -70,6 +93,68 @@ verified. A claim is **Proved** only for the exact source revision and pinned
 Verus configuration recorded by CI. Tests and fuzzing are complementary
 evidence and do not substitute for the Verus proof. The current CI evidence
 for the parser and peer-state targets is recorded below.
+
+### Additional claim — parser/state-transition composition
+
+The core now exposes and verifies the composed path:
+
+```text
+parse_and_apply_discovery(state, bytes, target, time)
+    == Ok(next)
+    ==> parse_packet(bytes) == Ok(packet)
+        && classify_packet(packet) == Ok(event)
+        && protocol_state_well_formed(next.state)
+```
+
+The implementation has no call from raw `bytes` directly to
+`apply_discovery_event`: parsing and classification must first produce a
+typed `ProtocolEvent`. Parse, classification, and discovery errors return
+before a transition result is produced. The transition contract then proves
+the resulting state invariant. This is the core composition theorem; the
+application worker's socket/event loop and OS behavior remain outside Verus.
+
+### Additional claim — complete event transition coverage
+
+`apply_protocol_event` exhaustively matches every current `ProtocolEvent`
+variant. Its theorem is:
+
+```text
+I(state) && apply_protocol_event(state, event) == Ok(result)
+    ==> result is either
+        Updated(next) && I(next.state)
+        or StatePreserved { state: same_state, actions: empty }
+```
+
+Peer join/depart events use the verified peer transition. Message, read,
+file-offer, and absence-information events are explicitly accepted as
+state-preserving no-ops because the current core state contains no message
+history or absence-information state. This is complete coverage of the
+current event enum, not a claim that those future stateful features are
+already implemented.
+
+### Claim 4 — transport/core boundary refinement
+
+The core now contains a Verus-checked boundary contract used by the UDP
+adapter:
+
+```text
+validate_received_length(length) == Ok(accepted)
+    ==> accepted == length && length <= MAX_PACKET_SIZE
+
+validate_received_length(length) == Err(_)
+    ==> length > MAX_PACKET_SIZE
+
+only_transport_action(actions) == action
+    ==> action == actions.get(0)
+```
+
+The UDP receive path calls `validate_received_length` before constructing a
+`BoundedDatagram` or invoking `parse_packet`, and the action accessor exposes
+only the single action produced by the core discovery transition. This proves
+the pure adapter obligations and their call-site usage, but not the behavior
+of `UdpSocket::recv_from`, `UdpSocket::send_to`, the OS, packet delivery, or
+the absence of other callers in an arbitrary deployment. Those remain
+explicit trust-boundary assumptions.
 
 ## Evidence levels
 

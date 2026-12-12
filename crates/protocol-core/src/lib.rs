@@ -44,23 +44,32 @@ impl<'a> BoundedDatagram<'a> {
 }
 
 pub mod attachment;
+pub mod composition_contract;
 pub mod discovery;
 pub mod discovery_metadata;
+pub mod execution_contract;
 pub mod file_request;
 pub mod parser;
 pub mod protocol;
 pub mod state;
+pub mod transport_contract;
 
 pub use attachment::{
     Attachment, AttachmentList, AttachmentOffer, AttachmentParseError, IPMSG_FILE_LIST_SEPARATOR,
     IPMSG_FILE_REGULAR, MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_FILENAME_BYTES,
     parse_attachment_offer,
 };
+pub use composition_contract::{CompositionError, parse_and_apply_discovery, parse_and_classify};
 pub use discovery::{
-    ActionList, DiscoveryError, DiscoveryTransition, MAX_ACTIONS, ProtocolAction, ProtocolState,
-    ReplyTarget, apply_discovery_event,
+    ActionList, DiscoveryError, DiscoveryTransition, MAX_ACTIONS, ProtocolAction,
+    ProtocolEventTransition, ProtocolState, ReplyTarget, apply_discovery_event,
+    apply_protocol_event,
 };
 pub use discovery_metadata::{DiscoveryData, DiscoveryDataError, parse_discovery_data};
+pub use execution_contract::{
+    CoreEffect, core_effect_is_non_executing, protocol_action_is_non_executing,
+    protocol_event_is_non_executing,
+};
 pub use file_request::{FileDataRequest, FileRequestParseError, parse_file_data_request};
 pub use parser::{CommandKind, MAX_PACKET_SIZE, Packet, ParseError, parse_packet};
 pub use protocol::{
@@ -73,6 +82,10 @@ pub use protocol::{
 pub use state::{
     MAX_IDENTITY_BYTES, MAX_PEERS, Peer, PeerEvent, PeerState, StateError, TransitionOutcome,
     TransitionResult, apply_event,
+};
+pub use transport_contract::{
+    RECEIVE_BUFFER_SIZE as VERIFIED_RECEIVE_BUFFER_SIZE, TransportBoundaryError,
+    only_transport_action, validate_received_length,
 };
 
 #[cfg(test)]

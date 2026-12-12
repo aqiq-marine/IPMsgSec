@@ -52,9 +52,16 @@ impl ActionList {
         self.first.is_none()
     }
 
-    pub fn get(&self, index: usize) -> Option<ProtocolAction> {
+    pub fn get(&self, index: usize) -> (result: Option<ProtocolAction>)
+        ensures
+            result == if index == 0 { first_action(self) } else { None },
+    {
         if index == 0 { self.first } else { None }
     }
+}
+
+pub closed spec fn first_action(actions: &ActionList) -> Option<ProtocolAction> {
+    actions.first
 }
 
 /// The discovery state contains only deterministic, bounded peer data.
@@ -98,6 +105,20 @@ pub struct DiscoveryTransition {
     pub state: ProtocolState,
     pub actions: ActionList,
     pub peer_outcome: TransitionOutcome,
+}
+
+/// Complete transition result for every currently defined protocol event.
+///
+/// Non-discovery events are accepted as state-preserving no-ops because the
+/// current protocol state models peers only. They remain available to the
+/// application layer.
+#[derive(Debug, Eq, PartialEq)]
+pub enum ProtocolEventTransition<'a> {
+    Updated(DiscoveryTransition),
+    StatePreserved {
+        state: &'a ProtocolState,
+        actions: ActionList,
+    },
 }
 
 pub closed spec fn action_list_well_formed(actions: &ActionList) -> bool {
@@ -207,6 +228,53 @@ pub fn apply_discovery_event(
         actions,
         peer_outcome: applied.outcome,
     })
+}
+
+/// Apply every currently defined protocol event without a partial update.
+///
+/// Discovery events use the verified peer transition. All other event
+/// variants preserve the supplied state and emit no protocol action.
+pub fn apply_protocol_event<'a>(
+    state: &'a ProtocolState,
+    event: &ProtocolEvent<'_>,
+    reply_target: ReplyTarget,
+    observed_at: u64,
+) -> (result: Result<ProtocolEventTransition<'a>, DiscoveryError>)
+    requires
+        protocol_state_well_formed(state),
+    ensures
+        match result {
+            Ok(ProtocolEventTransition::Updated(transition)) =>
+                protocol_state_well_formed(&transition.state)
+                && action_list_well_formed(&transition.actions),
+            Ok(ProtocolEventTransition::StatePreserved { state: preserved, actions }) =>
+                preserved == state
+                && action_list_well_formed(&actions)
+                && first_action(&actions) == None,
+            Err(_) => true,
+        },
+{
+    match event {
+        ProtocolEvent::PeerJoined { .. } | ProtocolEvent::PeerDeparted(_) => {
+            let transition = match apply_discovery_event(state, event, reply_target, observed_at) {
+                Ok(transition) => transition,
+                Err(error) => return Err(error),
+            };
+            assert(protocol_state_well_formed(&transition.state));
+            assert(action_list_well_formed(&transition.actions));
+            Ok(ProtocolEventTransition::Updated(transition))
+        }
+        ProtocolEvent::MessageReceived { .. }
+        | ProtocolEvent::MessageRead { .. }
+        | ProtocolEvent::FileOfferReceived { .. }
+        | ProtocolEvent::AbsenceInfoRequested { .. }
+        | ProtocolEvent::AbsenceInfoReceived { .. } => Ok(
+            ProtocolEventTransition::StatePreserved {
+                state,
+                actions: ActionList { first: None },
+            },
+        ),
+    }
 }
 
 } // verus!

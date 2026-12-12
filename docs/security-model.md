@@ -74,11 +74,39 @@ limited, identity fields are non-empty and bounded, and byte-exact identities
 are unique. The theorem applies to the pure transition function and does not
 establish network event ordering or freshness behavior.
 
+The composed core entry point additionally establishes:
+
+```text
+parse_and_apply_discovery(state, bytes, target, time) == Ok(next)
+    ==> bytes -> Packet -> ProtocolEvent -> next.state
+        && invariant(next.state)
+```
+
+Raw network bytes are therefore not accepted directly by the state transition
+function. The socket/event loop that supplies the bytes remains unverified.
+
+The complete current event transition is also covered by an exhaustive
+`ProtocolEvent` match. Peer events update the peer state; message, read,
+file-offer, and absence-information events preserve the state and emit no
+action until corresponding state models are introduced.
+
 ### G4 — No interpretation of message text as executable input
 
 Message bodies are data. The application must not pass received content to a shell, command interpreter, dynamic loader, or equivalent execution interface.
 
 This is an architectural property supported by API review and tests. A stronger proof requires modeling effects and proving the relevant call graph cannot produce a command-execution event. Rust type safety alone does not establish it.
+
+The verified core now provides the following scoped theorem:
+
+```text
+event : ProtocolEvent ==> non_executing(event)
+action : ProtocolAction ==> non_executing(action)
+effect : CoreEffect ==> !is_process_execution(effect)
+```
+
+This proves that the core's typed event/action vocabulary has no process
+execution effect. It does not prove the complete CLI, desktop, OS, or
+dependency call graph; those remain outside the Verus boundary.
 
 ### G5 — No unintended information disclosure (future goal)
 

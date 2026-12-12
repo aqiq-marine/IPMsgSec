@@ -11,8 +11,10 @@ packet delivery, scheduling, or this adapter's Rust implementation.
 1. The caller binds an explicit SocketAddr; the crate does not select an
    interface or bind a wildcard address on the caller's behalf.
 2. Receive uses a buffer of MAX_PACKET_SIZE + 1 bytes.
-3. A returned length greater than MAX_PACKET_SIZE is rejected before a
-   BoundedDatagram is constructed or the parser is called.
+3. A returned length is passed through the Verus-checked
+   `validate_received_length` contract. A length greater than
+   MAX_PACKET_SIZE is rejected before a BoundedDatagram is constructed or the
+   parser is called.
 4. The source SocketAddr is retained with the datagram.
 5. ReceivedDatagram::classify delegates to parse_packet and
    classify_packet; it does not implement a second parser.
@@ -54,6 +56,12 @@ delimiter. No UTF-8 validity is assumed.
 - SendError: action/source mismatch, response encoding, or socket send error.
 
 No malformed packet is converted into a peer-state transition by this crate.
+
+The checked contract establishes the adapter's length precondition and the
+core action relation. It does not model the operating system's socket
+behavior, so the socket return value and successful delivery remain trusted
+assumptions. The loopback tests provide integration evidence for those
+assumptions but are not Verus proofs.
 
 
 ## Text message encoding

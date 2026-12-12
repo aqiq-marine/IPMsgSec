@@ -15,7 +15,7 @@ use ipmsgsec_protocol_core::{
     BoundedDatagram, IPMSG_ABSENCEOPT, IPMSG_ANSREADMSG, IPMSG_CAPUTF8OPT, IPMSG_FILEATTACHOPT,
     IPMSG_READCHECKOPT, IPMSG_READMSG, IPMSG_UTF8OPT, MAX_IDENTITY_BYTES, MAX_MESSAGE_BODY_BYTES,
     MAX_PACKET_SIZE, MessageEncoding, ParseError, ProtocolAction, ProtocolError, ProtocolEvent,
-    ReplyTarget, classify_packet, parse_packet,
+    ReplyTarget, TransportBoundaryError, parse_and_classify, validate_received_length,
 };
 
 /// Conventional IP Messenger UDP port. Binding remains an explicit caller choice.
@@ -51,8 +51,18 @@ impl<'a> ReceivedDatagram<'a> {
 
     /// Parse and classify using the protocol-core implementation.
     pub fn classify(&self) -> Result<ProtocolEvent<'a>, InboundError> {
-        let packet = parse_packet(self.datagram.as_bytes()).map_err(InboundError::Parse)?;
-        classify_packet(&packet).map_err(InboundError::Protocol)
+        match parse_and_classify(self.datagram.as_bytes()) {
+            Ok(event) => Ok(event),
+            Err(ipmsgsec_protocol_core::CompositionError::Parse(error)) => {
+                Err(InboundError::Parse(error))
+            }
+            Err(ipmsgsec_protocol_core::CompositionError::Protocol(error)) => {
+                Err(InboundError::Protocol(error))
+            }
+            Err(ipmsgsec_protocol_core::CompositionError::Discovery(_)) => {
+                unreachable!("classification does not apply discovery state")
+            }
+        }
     }
 }
 
@@ -671,7 +681,7 @@ impl UdpTransport {
         buffer: &'a mut [u8; RECEIVE_BUFFER_SIZE],
     ) -> Result<ReceivedDatagram<'a>, ReceiveError> {
         let (length, source) = self.socket.recv_from(buffer).map_err(ReceiveError::Io)?;
-        if length > MAX_PACKET_SIZE {
+        if let Err(TransportBoundaryError::DatagramTooLarge) = validate_received_length(length) {
             return Err(ReceiveError::PacketTooLarge {
                 source,
                 observed_at_least: length,
@@ -685,8 +695,16 @@ impl UdpTransport {
             .checked_add(1)
             .ok_or(ReceiveError::ReplyTokenExhausted)?;
 
-        let datagram = BoundedDatagram::new(&buffer[..length])
-            .expect("receive length was checked against MAX_PACKET_SIZE");
+        let datagram = match BoundedDatagram::new(&buffer[..length]) {
+            Ok(datagram) => datagram,
+            Err(_) => {
+                return Err(ReceiveError::PacketTooLarge {
+                    source,
+                    observed_at_least: length,
+                    maximum: MAX_PACKET_SIZE,
+                });
+            }
+        };
 
         Ok(ReceivedDatagram {
             datagram,
@@ -780,7 +798,7 @@ impl UdpTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ipmsgsec_protocol_core::{CommandKind, PeerJoinKind};
+    use ipmsgsec_protocol_core::{CommandKind, PeerJoinKind, classify_packet, parse_packet};
 
     #[test]
     fn encodes_answer_entry_and_round_trips_through_core_parser() {
