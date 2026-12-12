@@ -528,12 +528,10 @@ fn read_and_serve_offer(
                 && *file_id == request.file_id
         })
         .map(|(_, offer)| offer)
-        .ok_or_else(
-            || ipmsgsec_transport_tcp::TcpFileError::RequestedOfferMismatch {
-                packet_id: request.packet_id,
-                file_id: request.file_id,
-            },
-        )?;
+        .ok_or(ipmsgsec_transport_tcp::TcpFileError::RequestedOfferMismatch {
+            packet_id: request.packet_id,
+            file_id: request.file_id,
+        })?;
     let mut file = File::open(&offer.path)?;
     serve_validated_file_range(
         stream,
@@ -1169,7 +1167,7 @@ fn run_worker(
                                                 file_id: attachment.file_id,
                                                 filename: attachment.filename.clone(),
                                                 size: attachment.size,
-                                                encoding: (*encoding).into(),
+                                                encoding: *encoding,
                                             },
                                         );
                                     }
