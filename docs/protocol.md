@@ -103,8 +103,9 @@ The current message classifier accepts `IPMSG_SENDCHECKOPT`, `IPMSG_READCHECKOPT
 For legacy file attachments, the `fileID` field is decimal text, while the
 size, modification time, and attributes are hexadecimal. The TCP
 `IPMSG_GETFILEDATA` request uses the original packet ID, file ID, and offset
-as hexadecimal text. This distinction is required for interoperability with
-the official Windows client.
+as hexadecimal text. The attachment filename uses the same encoding as the
+message: UTF-8 when `IPMSG_UTF8OPT` is set, otherwise CP932. This distinction
+is required for interoperability with the official Windows client.
 
 Absence-information requests are bounded, option-free commands. The application
 responds to `IPMSG_GETABSENCEINFO` with `IPMSG_SENDABSENCEINFO`; while local

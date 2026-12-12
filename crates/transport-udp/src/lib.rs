@@ -1025,6 +1025,29 @@ mod tests {
     }
 
     #[test]
+    fn encodes_attachment_filename_bytes_in_the_selected_encoding() {
+        let filename = encode_text_body("日本語.txt", MessageEncoding::Cp932).unwrap();
+        let bytes = encode_file_offer(FileOfferPacket {
+            packet_number: 1,
+            username: b"alice",
+            hostname: b"pc",
+            message: b"",
+            filename: &filename,
+            file_id: 0x12,
+            size: 1,
+            modified_time: 2,
+            file_attributes: 1,
+            encoding: MessageEncoding::Cp932,
+        })
+        .unwrap();
+        assert!(
+            !bytes
+                .windows("日本語.txt".len())
+                .any(|window| { window == "日本語.txt".as_bytes() })
+        );
+    }
+
+    #[test]
     fn rejects_nul_and_terminal_control_bytes_in_message() {
         assert_eq!(
             encode_send_message(1, b"alice", b"pc", b"hello\0world"),

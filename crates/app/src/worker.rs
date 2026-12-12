@@ -477,12 +477,17 @@ fn send_file_offer(
         encode_text_body(&message, wire_encoding)
             .map_err(|_| ServiceError::MessageEncodingFailed)?
     };
+    // The attachment filename follows the message-wide encoding option too.
+    // Passing `Path::file_name().to_str().as_bytes()` directly would send
+    // UTF-8 bytes to legacy CP932 peers.
+    let filename = encode_text_body(file_name, wire_encoding)
+        .map_err(|_| ServiceError::MessageEncodingFailed)?;
     let packet = encode_file_offer(FileOfferPacket {
         packet_number: packet_id,
         username: &config.username,
         hostname: &config.hostname,
         message: &body,
-        filename: file_name.as_bytes(),
+        filename: &filename,
         file_id,
         size: metadata.len(),
         modified_time: 0,
