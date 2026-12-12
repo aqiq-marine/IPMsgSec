@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { downloadDir, join } from "@tauri-apps/api/path";
+import { open } from "@tauri-apps/plugin-dialog";
 
 type Peer = {
   address: string;
@@ -14,11 +16,23 @@ type Peer = {
 type Snapshot = { running: boolean; is_absent: boolean; peers: Peer[] };
 type ProtocolEvent = {
   type: string;
+  packet_id?: number;
   peer?: Peer["peer"];
   sender?: { username: number[]; hostname: number[] };
+  message?: number[];
+  attachments?: FileAttachment[];
   decoded_text?: string | null;
   decode_error?: string | null;
   change?: string;
+};
+type FileAttachment = { file_id: number; filename: number[]; size: number; modified_time: number; attributes: number };
+type IncomingOffer = {
+  source: string;
+  packetId: number;
+  sender?: { username: number[]; hostname: number[] };
+  message: number[];
+  attachments: FileAttachment[];
+  status: "pending" | "saved" | "failed";
 };
 type SessionEvent =
   | { type: "started"; local_address: string }
@@ -48,12 +62,56 @@ function App() {
   const [activity, setActivity] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [incomingOffers, setIncomingOffers] = useState<IncomingOffer[]>([]);
+  const [autoSaveFiles, setAutoSaveFiles] = useState(false);
+  const [downloadDirectory, setDownloadDirectory] = useState("");
 
   const running = localAddress !== null;
   const selectedPeer = useMemo(
     () => peers.find((peer) => peer.address === selectedTarget),
     [peers, selectedTarget],
   );
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        setDownloadDirectory(await join(await downloadDir(), "IPMsgSec"));
+      } catch (cause) {
+        setError(String(cause));
+      }
+    })();
+  }, []);
+
+  async function saveFileOffer(offer: IncomingOffer) {
+    if (!downloadDirectory) {
+      setError("保存先フォルダが設定されていません");
+      return;
+    }
+    try {
+      for (const attachment of offer.attachments) {
+        const savedPath = await invoke<string>("accept_file", {
+          source: offer.source,
+          packetId: offer.packetId,
+          fileId: attachment.file_id,
+          destination: downloadDirectory,
+        });
+        setActivity((items) => ["受信ファイルを保存: " + savedPath, ...items].slice(0, 30));
+      }
+      setIncomingOffers((items) => items.map((item) => item === offer ? { ...item, status: "saved" } : item));
+    } catch (cause) {
+      setIncomingOffers((items) => items.map((item) => item === offer ? { ...item, status: "failed" } : item));
+      setError("ファイル保存に失敗しました: " + String(cause));
+    }
+  }
+
+  async function chooseDownloadDirectory() {
+    try {
+      const selected = await open({ directory: true, multiple: false, title: "受信ファイルの保存先を選択" });
+      if (typeof selected === "string") setDownloadDirectory(selected);
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }
 
   async function refreshSnapshot() {
     try {
@@ -89,6 +147,18 @@ function App() {
             ? decodeIdentity(event.sender.username) + "@" + decodeIdentity(event.sender.hostname)
             : "Unknown sender";
           setActivity((items) => [ "Message from " + sender + ": " + (event.decoded_text ?? "[decode failed]"), ...items].slice(0, 30));
+        } else if (event.type === "file_offer_received" && event.packet_id !== undefined && event.attachments) {
+          const offer: IncomingOffer = {
+            source: payload.source,
+            packetId: event.packet_id,
+            sender: event.sender,
+            message: event.message ?? [],
+            attachments: event.attachments,
+            status: "pending",
+          };
+          setIncomingOffers((items) => [offer, ...items].slice(0, 32));
+          setActivity((items) => ["ファイル受信: " + event.attachments!.map((file) => decodeIdentity(file.filename)).join(", ") + " (" + payload.source + ")", ...items].slice(0, 30));
+          if (autoSaveFiles) void saveFileOffer(offer);
         }
       } else if (payload.type === "message_submitted") {
         setActivity((items) => [ "UDP message submitted to " + payload.target + " (" + payload.encoding + ")", ...items].slice(0, 30));
@@ -106,7 +176,7 @@ function App() {
       unlisten = stopListening;
     }).catch((cause) => setError(String(cause)));
     return () => unlisten?.();
-  }, []);
+    }, [autoSaveFiles, downloadDirectory]);
 
   async function startSession(event: FormEvent) {
     event.preventDefault();
@@ -189,6 +259,22 @@ function App() {
     }
   }
 
+  async function sendFile() {
+    if (!selectedTarget) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const path = await open({ multiple: false, directory: false, title: "送信するファイルを選択" });
+      if (typeof path !== "string") return;
+      await invoke("send_file", { target: selectedTarget, path, message: "" });
+      setActivity((items) => ["ファイル送信を開始: " + path.split(/[\\/]/).pop(), ...items].slice(0, 30));
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <main className="ipmsg-window">
       <header className="titlebar"><div className="app-title"><span className="app-icon">IP</span><span>IP Messenger</span></div><span className="window-state">{running ? "接続中" : "未接続"}</span></header>
@@ -202,10 +288,10 @@ function App() {
         </form>
       ) : (
         <>
-          <nav className="toolbar"><button onClick={discover} disabled={busy}>🔍 検索</button><button onClick={() => void setPresence(!isAbsent)} disabled={busy}>{isAbsent ? "在席に戻る" : "離席"}</button><span className="toolbar-separator" /><button onClick={stopSession} disabled={busy}>終了</button><span className="toolbar-info">{localAddress}</span></nav>
+          <nav className="toolbar"><button onClick={discover} disabled={busy}>🔍 検索</button><button onClick={() => void setPresence(!isAbsent)} disabled={busy}>{isAbsent ? "在席に戻る" : "離席"}</button><span className="toolbar-separator" /><button onClick={sendFile} disabled={busy || !selectedPeer}>📎 ファイル</button><button onClick={() => setAutoSaveFiles((enabled) => !enabled)} className={autoSaveFiles ? "toggle-on" : ""}>自動保存: {autoSaveFiles ? "ON" : "OFF"}</button><button onClick={chooseDownloadDirectory}>保存先</button><button onClick={stopSession} disabled={busy}>終了</button><span className="toolbar-info">{localAddress}</span></nav>
           <section className="messenger-layout">
             <aside className="users-pane"><div className="pane-title">ユーザー一覧 <span>{peers.length}</span></div>{peers.length === 0 ? <div className="empty-state">ユーザーを検索中です…</div> : <ul className="peer-list">{peers.map((peer) => <li key={peer.address} className={selectedTarget === peer.address ? "selected" : ""}><button className="peer-select" onClick={() => setSelectedTarget(peer.address)}><span className="presence-dot" /><span className="peer-meta"><strong>{identityLabel(peer.peer)}</strong><small>{peer.address}{peer.peer.is_absent ? " (離席中)" : ""}</small></span></button></li>)}</ul>}</aside>
-            <section className="conversation-pane"><div className="conversation-title">{selectedPeer ? <><strong>{identityLabel(selectedPeer.peer)}</strong><small>{selectedPeer.address} · {selectedPeer.peer.supports_utf8 ? "UTF-8" : "CP932"}</small></> : <strong>送信先を選択してください</strong>}</div><div className="activity-list">{activity.length === 0 ? <div className="empty-state">メッセージと通知がここに表示されます。</div> : activity.map((item, index) => <div className="activity-item" key={String(index) + "-" + item}>{item}</div>)}</div><form className="composer" onSubmit={sendMessage}><textarea id="message" value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.ctrlKey && event.key === "Enter") event.currentTarget.form?.requestSubmit(); }} placeholder={selectedPeer ? "メッセージを入力してください" : "ユーザーを選択してください"} disabled={!selectedPeer} rows={4} /><div className="composer-footer"><small>送信ボタンまたは Ctrl+Enter</small><button type="submit" disabled={busy || !selectedPeer || !message.trim()}>送信</button></div></form></section>
+            <section className="conversation-pane"><div className="conversation-title">{selectedPeer ? <><strong>{identityLabel(selectedPeer.peer)}</strong><small>{selectedPeer.address} · {selectedPeer.peer.supports_utf8 ? "UTF-8" : "CP932"}</small></> : <strong>送信先を選択してください</strong>}</div><div className="file-offers">{incomingOffers.map((offer) => <div className="file-offer" key={offer.source + "-" + offer.packetId}><div><strong>{offer.sender ? decodeIdentity(offer.sender.username) : "不明な送信者"}</strong><small>{offer.attachments.map((file) => decodeIdentity(file.filename) + " (" + file.size + " bytes)").join(", ")}</small></div><button onClick={() => void saveFileOffer(offer)} disabled={offer.status !== "pending" || !downloadDirectory}>{offer.status === "saved" ? "保存済み" : offer.status === "failed" ? "失敗" : "保存"}</button></div>)}</div><div className="activity-list">{activity.length === 0 ? <div className="empty-state">メッセージと通知がここに表示されます。</div> : activity.map((item, index) => <div className="activity-item" key={String(index) + "-" + item}>{item}</div>)}</div><form className="composer" onSubmit={sendMessage}><textarea id="message" value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.ctrlKey && event.key === "Enter") event.currentTarget.form?.requestSubmit(); }} placeholder={selectedPeer ? "メッセージを入力してください" : "ユーザーを選択してください"} disabled={!selectedPeer} rows={4} /><div className="composer-footer"><small>保存先: {downloadDirectory || "未設定"}</small><button type="submit" disabled={busy || !selectedPeer || !message.trim()}>送信</button></div></form></section>
           </section>
         </>
       )}

@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use ipmsgsec_app::{ApplicationConfig, PeerInfo};
 use serde::Serialize;
@@ -112,6 +113,49 @@ pub fn send_message(
             ipmsgsec_app::TextEncoding::Cp932 => "cp932".to_owned(),
             ipmsgsec_app::TextEncoding::Utf8 => "utf8".to_owned(),
         })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn send_file(
+    state: State<'_, DesktopState>,
+    target: String,
+    path: String,
+    message: String,
+) -> Result<(), String> {
+    let target: SocketAddr = target
+        .parse()
+        .map_err(|_| "target must be an IPv4 socket address".to_owned())?;
+    if !target.is_ipv4() {
+        return Err("target must be IPv4".to_owned());
+    }
+    if path.is_empty() {
+        return Err("a file must be selected".to_owned());
+    }
+    state
+        .handle()?
+        .send_file(target, PathBuf::from(path), message)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn accept_file(
+    state: State<'_, DesktopState>,
+    source: String,
+    packet_id: u64,
+    file_id: u64,
+    destination: String,
+) -> Result<String, String> {
+    let source: SocketAddr = source
+        .parse()
+        .map_err(|_| "source must be an IPv4 socket address".to_owned())?;
+    if !source.is_ipv4() {
+        return Err("source must be IPv4".to_owned());
+    }
+    state
+        .handle()?
+        .accept_file(source, packet_id, file_id, PathBuf::from(destination))
+        .map(|path| path.to_string_lossy().into_owned())
         .map_err(|error| error.to_string())
 }
 

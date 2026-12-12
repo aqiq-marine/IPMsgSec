@@ -9,6 +9,7 @@ use state::DesktopState;
 pub fn run() {
     tauri::Builder::default()
         .manage(DesktopState::default())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -22,6 +23,8 @@ pub fn run() {
             commands::get_snapshot,
             commands::set_presence,
             commands::send_message,
+            commands::send_file,
+            commands::accept_file,
             commands::stop_session,
         ])
         .setup(|app| {
