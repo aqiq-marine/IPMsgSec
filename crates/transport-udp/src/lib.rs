@@ -554,9 +554,8 @@ pub fn encode_file_offer(offer: FileOfferPacket<'_>) -> Result<Vec<u8>, EncodeEr
                 MessageEncoding::Cp932 => 0,
             },
     )?;
-    if message.is_empty() {
-        return Err(EncodeError::EmptyMessage);
-    }
+    // IP Messenger permits an attachment notification with no visible text;
+    // the attachment metadata follows the message NUL separator directly.
     if message.len() > MAX_MESSAGE_BODY_BYTES {
         return Err(EncodeError::MessageTooLong);
     }
@@ -1000,6 +999,29 @@ mod tests {
         })
         .unwrap();
         assert!(bytes.ends_with(b"18:test.txt:1:2:1:"));
+    }
+
+    #[test]
+    fn encodes_attachment_with_empty_visible_message() {
+        let bytes = encode_file_offer(FileOfferPacket {
+            packet_number: 1,
+            username: b"alice",
+            hostname: b"pc",
+            message: b"",
+            filename: b"test.txt",
+            file_id: 0x12,
+            size: 1,
+            modified_time: 2,
+            file_attributes: 1,
+            encoding: MessageEncoding::Cp932,
+        })
+        .unwrap();
+        assert!(bytes.windows(b"\0".len()).any(|window| window == b"\0"));
+        assert!(
+            bytes
+                .windows(b"18:test.txt:1:2:1:".len())
+                .any(|window| { window == b"18:test.txt:1:2:1:" })
+        );
     }
 
     #[test]

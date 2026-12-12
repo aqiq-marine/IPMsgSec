@@ -471,8 +471,12 @@ fn send_file_offer(
         TextEncoding::Cp932
     };
     let wire_encoding = encoding.into();
-    let body = encode_text_body(&message, wire_encoding)
-        .map_err(|_| ServiceError::MessageEncodingFailed)?;
+    let body = if message.is_empty() {
+        Vec::new()
+    } else {
+        encode_text_body(&message, wire_encoding)
+            .map_err(|_| ServiceError::MessageEncodingFailed)?
+    };
     let packet = encode_file_offer(FileOfferPacket {
         packet_number: packet_id,
         username: &config.username,
