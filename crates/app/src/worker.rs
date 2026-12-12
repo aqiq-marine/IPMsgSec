@@ -297,8 +297,7 @@ pub struct ApplicationService {
 }
 
 impl ApplicationService {
-    pub fn start(config: ApplicationConfig) -> Result<Self, ServiceError> {
-        if config.command_queue_capacity == 0
+    pub fn start(config: ApplicationConfig) -> Result<Self, ServiceError> {        if config.command_queue_capacity == 0
             || config.event_queue_capacity == 0
             || config.command_queue_capacity > MAX_QUEUE_CAPACITY
             || config.event_queue_capacity > MAX_QUEUE_CAPACITY
@@ -528,10 +527,12 @@ fn read_and_serve_offer(
                 && *file_id == request.file_id
         })
         .map(|(_, offer)| offer)
-        .ok_or(ipmsgsec_transport_tcp::TcpFileError::RequestedOfferMismatch {
-            packet_id: request.packet_id,
-            file_id: request.file_id,
-        })?;
+        .ok_or(
+            ipmsgsec_transport_tcp::TcpFileError::RequestedOfferMismatch {
+                packet_id: request.packet_id,
+                file_id: request.file_id,
+            },
+        )?;
     let mut file = File::open(&offer.path)?;
     serve_validated_file_range(
         stream,
@@ -597,8 +598,7 @@ fn accept_incoming_file(
     })?;
     let final_path = unique_destination_path(&destination, &filename)?;
     let temporary_path = destination.join(format!(".{file_id:x}.ipmsgsec-part"));
-    if temporary_path.exists() {
-        return Err(ServiceError::FileTransferFailed(
+    if temporary_path.exists() {        return Err(ServiceError::FileTransferFailed(
             "temporary file already exists".to_owned(),
         ));
     }
@@ -897,8 +897,7 @@ fn run_worker(
                             username: &config.username,
                             hostname: &config.hostname,
                         },
-                        requested,
-                        &mut packet_numbers,
+                        requested,                        &mut packet_numbers,
                         EventSink {
                             events: &events,
                             dropped: &mut dropped_events,
@@ -1197,8 +1196,7 @@ fn run_worker(
                                 Err(error) => emit(
                                     &events,
                                     SessionEvent::TransportError {
-                                        message: error.to_string(),
-                                    },
+                                        message: error.to_string(),                                    },
                                     &mut dropped_events,
                                 ),
                             }
