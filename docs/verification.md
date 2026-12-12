@@ -4,6 +4,73 @@
 
 Use Rust and Verus to establish machine-checked properties of a small protocol core. Build explicit contracts and proof obligations incrementally instead of attempting a whole-application proof at once.
 
+## Verification milestone: three core claims
+
+This milestone records the three claims that define the current proof scope.
+They are formalized over the pure protocol core, not over the complete
+executable. `MAX_PACKET_SIZE` and all other bounds below are protocol-core
+constants, not promises about unlimited traffic or system-wide resources.
+
+### Claim 1 — bounded parser totality and controlled failure
+
+The parser must return a typed success or a structured error for every input
+within its declared bound, and parsing must not mutate protocol state:
+
+```text
+len(input) <= MAX_PACKET_SIZE
+    ==> parse_packet(input) == Ok(packet) || parse_packet(input) == Err(error)
+
+parse_packet(input) == Err(error)
+    ==> state_after == state_before
+```
+
+The associated Verus obligations cover all delimiter branches, decimal-field
+validation, truncation, unsupported values, and the absence of partial state
+updates. This is bounded totality; it is not a guarantee against an
+unbounded packet stream.
+
+### Claim 2 — bounds and arithmetic safety
+
+Every access and derived length used by the parser must be justified by the
+input bound, and checked arithmetic must not be bypassed:
+
+```text
+len(input) <= MAX_PACKET_SIZE
+    ==> every_slice_access_is_in_bounds(input)
+        && every_input_derived_offset_is_valid(input)
+        && no_unvalidated_length_drives_allocation(input)
+```
+
+The claim is supported by Verus contracts and checked executable operations.
+It covers the verified core's model and code paths; it does not prove the
+behavior of the OS, compiler, socket implementation, or dependencies.
+
+### Claim 3 — state-invariant preservation
+
+For a state satisfying `I`, accepted events preserve `I`, while rejected
+events preserve the original state:
+
+```text
+I(state) && transition(state, event) == Accepted(next)
+    ==> I(next)
+
+transition(state, event) == Rejected(error)
+    ==> next_state == state
+```
+
+For the current peer table, `I` means: peer count is at most `MAX_PEERS`,
+identities are non-empty and at most `MAX_IDENTITY_BYTES`, and no two entries
+have the same byte-exact username/hostname pair. The proof does not cover
+expiration, freshness ordering, UDP event delivery, or network integration.
+
+### Evidence status
+
+These are theorem shapes, not blanket claims that the whole application is
+verified. A claim is **Proved** only for the exact source revision and pinned
+Verus configuration recorded by CI. Tests and fuzzing are complementary
+evidence and do not substitute for the Verus proof. The current CI evidence
+for the parser and peer-state targets is recorded below.
+
 ## Evidence levels
 
 - **Designed:** intended property, not yet implemented.

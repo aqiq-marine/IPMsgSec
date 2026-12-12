@@ -47,6 +47,61 @@ The MVP is a small LAN text messenger, not the whole IP Messenger feature set.
 | No unintended secret disclosure | Future work | A later information-flow policy must define public/secret data and observations. |
 | OS / compiler / dependencies | Assumptions and trust boundary | Not proven by protocol-core proofs. |
 
+### Verification milestone: three core claims
+
+The current proof milestone is limited to three claims about the pure,
+bounded protocol core. The following formulas describe the intended theorem
+shapes; a claim is called **proved** only when the pinned Verus toolchain
+checks the corresponding source revision and the documented assumptions.
+
+1. **Bounded parser totality and controlled failure**
+
+   For every input satisfying the API bound, parsing terminates with either a
+   valid packet or a structured error, without changing protocol state:
+
+   ```text
+   len(input) <= MAX_PACKET_SIZE
+       ==> parse_packet(input) == Ok(packet) || parse_packet(input) == Err(error)
+   ```
+
+   The proof obligations include delimiter and numeric-field handling,
+   explicit outcomes for malformed input, and no partial state mutation.
+
+2. **Bounds and arithmetic safety**
+
+   For every parser execution satisfying the same input bound, every derived
+   access is in range and every input-derived arithmetic operation is valid:
+
+   ```text
+   len(input) <= MAX_PACKET_SIZE
+       ==> all_accesses_within(input)
+           && no_checked_arithmetic_failure_is_bypassed
+           && no_unvalidated_length_drives_allocation
+   ```
+
+   This is a core-level claim. It does not prove the safety of the OS,
+   compiler, UDP implementation, or third-party libraries.
+
+3. **State-invariant preservation**
+
+   If a state satisfies the peer/message invariant, accepted events preserve
+   it and rejected events leave the state unchanged:
+
+   ```text
+   invariant(state) && transition(state, event) == Accepted(next)
+       ==> invariant(next)
+
+   transition(state, event) == Rejected(error)
+       ==> next_state == state
+   ```
+
+   The current peer-state invariant includes bounded peer count, non-empty
+   and bounded identity fields, and uniqueness of byte-exact identities.
+
+These formulas are not an end-to-end security theorem. In particular, they
+do not establish UDP behavior, sender authenticity, delivery, CLI safety,
+confidentiality, or whole-process memory safety.
+
 Verus proofs over the protocol core do **not** automatically prove the correctness of UDP/TCP implementations, the operating system, the compiler, third-party crates, or the complete running application. Any unsafe block, FFI boundary, and network-library behavior must be separately justified.
 
 A parser proof does not prove protocol correctness, and memory safety does not imply information-flow security. Do not describe the application as "formally verified" without stating the exact verified modules and assumptions.

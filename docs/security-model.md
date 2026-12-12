@@ -31,6 +31,17 @@ The initial model does not promise availability under an unbounded flood. It doe
 
 For inputs satisfying the core API's documented bounds, execution of the verified core has no out-of-bounds access, invalid reference, use-after-free, double-free, or other memory-safety violation within the Verus/Rust model.
 
+Formal milestone shape:
+
+```text
+len(input) <= MAX_PACKET_SIZE
+    ==> every_access_is_in_bounds(input)
+        && every_input_derived_offset_is_valid(input)
+```
+
+This is established only for the selected core paths and their assumptions;
+it is not a whole-process memory-safety theorem.
+
 Safe Rust prevents many memory-unsafe operations by construction. Verus proofs cover additional functional obligations and any code for which Verus provides explicit reasoning.
 
 ### G2 — Parser totality and controlled failure
@@ -38,6 +49,13 @@ Safe Rust prevents many memory-unsafe operations by construction. Verus proofs c
 For every byte slice within the declared maximum length, parsing returns either a valid typed packet or a structured error. Malformed input must not cause a panic, undefined behavior, or partial mutation of application state.
 
 This is bounded-input totality, not a guarantee that processing unlimited traffic is resource-bounded.
+
+Formal milestone shape:
+
+```text
+len(input) <= MAX_PACKET_SIZE
+    ==> parse_packet(input) == Ok(packet) || parse_packet(input) == Err(error)
+```
 
 ### G3 — State invariant preservation
 
@@ -50,6 +68,11 @@ I(s) && parse(input) == Ok(packet)
 parse(input) == Err(error)
     ==> state_after == state_before
 ```
+
+The current invariant is the bounded peer-table invariant: peer count is
+limited, identity fields are non-empty and bounded, and byte-exact identities
+are unique. The theorem applies to the pure transition function and does not
+establish network event ordering or freshness behavior.
 
 ### G4 — No interpretation of message text as executable input
 
